@@ -41,28 +41,23 @@ the last copy against the pattern written at setup. Code: [main.cpp](main.cpp).
 
 ## Build and run
 
-From the SDK root, after the [SoftHier setup](../../../README.md); the
-simulation takes about 15 minutes. The first lines give DRAMSys the
-repository's configs without its prebuilt library, as in the
-[sequential guide](../app_dram_bandwidth_sequential/README.md#build-and-run).
+From the SDK root, in a shell set up as in the [SoftHier guide](../../../README.md#setup)
+and after `make sh-hw`; the simulation takes about 15 minutes:
 
 ```bash
-set -e
-mkdir -p .local-artifacts/dramsys
-cp -r add_dramsyslib_patches/dramsys_configs .local-artifacts/dramsys/
-export DRAMSYS_PATH="$PWD/.local-artifacts/dramsys"
-APP_DIR="$PWD/pulp/pulp/chips/softhier/common/sw/app_dram_bandwidth_matmul"
-make sh-hw TOPOLOGY=2d_mesh
-make sh-sw TOPOLOGY=2d_mesh app="$APP_DIR"
-mkdir -p .local-artifacts/dram-bandwidth-matmul
-RUN_DIR="$(mktemp -d "$PWD/.local-artifacts/dram-bandwidth-matmul/run.XXXXXX")"
-cp sw_build/softhier.elf "$RUN_DIR/softhier.elf"
-make sh-run TOPOLOGY=2d_mesh SH_TRACE_ARGS= RUN_ARGS="--work-dir=$RUN_DIR" \
-    > "$RUN_DIR/simulation.log" 2>&1
-python3 "$APP_DIR/summarize.py" "$RUN_DIR/simulation.log" > "$RUN_DIR/bandwidth.csv"
-python3 "$APP_DIR/query_dram.py" "$RUN_DIR/simulation.log" "$RUN_DIR" > "$RUN_DIR/dram.csv"
-rm -f "$RUN_DIR"/*.tdb
-pulp/.venv/bin/python "$APP_DIR/plot.py" "$RUN_DIR"
+make sh-sw app=pulp/pulp/chips/softhier/common/sw/app_dram_bandwidth_matmul
+make sh-run SH_TRACE_ARGS= RUN_DIR=build/sh_runs/matmul
+```
+
+Then, to analyse the run:
+
+```bash
+cd build/sh_runs/matmul
+APP=../../../pulp/pulp/chips/softhier/common/sw/app_dram_bandwidth_matmul
+python3 $APP/summarize.py simulation.log > bandwidth.csv
+python3 $APP/query_dram.py simulation.log . > dram.csv
+rm -f *.tdb
+python3 $APP/plot.py .
 ```
 
 A good run ends with `[dram-matmul] errors=0` and
@@ -172,7 +167,7 @@ speed; in a GEMM the compute hides part of it.
 
 ```bash
 APP_DIR="$PWD/pulp/pulp/chips/softhier/common/sw/app_dram_bandwidth_matmul"
-pulp/.venv/bin/python "$APP_DIR/plot.py"
+python3 "$APP_DIR/plot.py"
 ```
 
 `plot.py` reads `assets/data/hbm4/` and writes every chart into

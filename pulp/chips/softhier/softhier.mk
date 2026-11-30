@@ -78,8 +78,31 @@ sh-sw-clean:
 # Set SH_TRACE_ARGS= for benchmark runs that do not need verbose DMA traces.
 SH_TRACE_ARGS ?= --trace='/system/cluster_0/redmule/.*' --trace='/system/cluster_0/idma.*'
 
+SH_GVSOC = ./install/bin/gvsoc --target=pulp.chips.softhier.topologies.$(ACTUAL_TOPO)_target
+
+# RUN_DIR=<dir> runs in its own directory: it keeps a copy of the firmware, the
+# DRAMSys databases and simulation.log (also shown on the terminal).
 sh-run:
-	./install/bin/gvsoc --target=pulp.chips.softhier.topologies.$(ACTUAL_TOPO)_target --binary $(abspath sw_build/softhier.elf) $(RUN_ARGS) $(SH_TRACE_ARGS) run
+ifdef RUN_DIR
+	mkdir -p $(RUN_DIR)
+	cp sw_build/softhier.elf $(RUN_DIR)/softhier.elf
+	bash -o pipefail -c '$(SH_GVSOC) --binary $(abspath $(RUN_DIR))/softhier.elf \
+		--work-dir=$(abspath $(RUN_DIR)) $(RUN_ARGS) $(SH_TRACE_ARGS) run 2>&1 \
+		| tee $(RUN_DIR)/simulation.log'
+else
+	$(SH_GVSOC) --binary $(abspath sw_build/softhier.elf) $(RUN_ARGS) $(SH_TRACE_ARGS) run
+endif
+
+######################################################################
+## 				One-time setup							 				##
+######################################################################
+
+# Python requirements (into the active Python environment), SystemC, DRAMSys
+# and the RISC-V toolchain.
+sh-setup:
+	python3 -m pip install -r requirements.txt -r gapy/requirements.txt \
+		-r core/requirements.txt -r pulp/requirements.txt
+	$(MAKE) build-systemc build-dramsys third_party/toolchain
 
 # Forward DEBUG to the top-level build, not just to make itself.
 build: export DEBUG := $(DEBUG)

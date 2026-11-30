@@ -33,30 +33,23 @@ and overlapping windows. Blocks up to 512 KiB land at TCDM offset `0x40000`; a
 
 ## Build and run
 
-From the SDK root, after the [SoftHier setup](../../../README.md); the
-simulation takes about 15 minutes. DRAMSys must read the repository's
-`dramsys_configs/` but not the prebuilt `libDRAMSys_Simulator.so` next to it,
-which is linked against SystemC 2.3.3: the first lines copy the configs alone.
+From the SDK root, in a shell set up as in the [SoftHier guide](../../../README.md#setup)
+and after `make sh-hw`; the simulation takes about 15 minutes:
 
 ```bash
-set -e
-mkdir -p .local-artifacts/dramsys
-cp -r add_dramsyslib_patches/dramsys_configs .local-artifacts/dramsys/
-export DRAMSYS_PATH="$PWD/.local-artifacts/dramsys"
-APP_DIR="$PWD/pulp/pulp/chips/softhier/common/sw/app_dram_bandwidth_pipelined"
-make sh-hw TOPOLOGY=2d_mesh
-make sh-sw TOPOLOGY=2d_mesh app="$APP_DIR"
-mkdir -p .local-artifacts/dram-bandwidth-pipelined
-RUN_DIR="$(mktemp -d "$PWD/.local-artifacts/dram-bandwidth-pipelined/run.XXXXXX")"
-cp sw_build/softhier.elf "$RUN_DIR/softhier.elf"
-make sh-run TOPOLOGY=2d_mesh SH_TRACE_ARGS= RUN_ARGS="--work-dir=$RUN_DIR" \
-    > "$RUN_DIR/simulation.log" 2>&1
-python3 "$APP_DIR/summarize.py" "$RUN_DIR/simulation.log" \
-    --report "$RUN_DIR/report.md" > "$RUN_DIR/bandwidth.csv"
-python3 "$APP_DIR/query_dram.py" "$RUN_DIR/simulation.log" "$RUN_DIR" \
-    > "$RUN_DIR/dram.csv"
-rm -f "$RUN_DIR"/*.tdb
-pulp/.venv/bin/python "$APP_DIR/plot.py" "$RUN_DIR"
+make sh-sw app=pulp/pulp/chips/softhier/common/sw/app_dram_bandwidth_pipelined
+make sh-run SH_TRACE_ARGS= RUN_DIR=build/sh_runs/pipelined
+```
+
+Then, to analyse the run:
+
+```bash
+cd build/sh_runs/pipelined
+APP=../../../pulp/pulp/chips/softhier/common/sw/app_dram_bandwidth_pipelined
+python3 $APP/summarize.py simulation.log --report report.md > bandwidth.csv
+python3 $APP/query_dram.py simulation.log . > dram.csv
+rm -f *.tdb
+python3 $APP/plot.py .
 ```
 
 A good run ends with `[dram-pipelined] errors=0` and
@@ -203,7 +196,7 @@ exposed, so the loss is smaller than in the sequential sweep.
 
 ```bash
 APP_DIR="$PWD/pulp/pulp/chips/softhier/common/sw/app_dram_bandwidth_pipelined"
-pulp/.venv/bin/python "$APP_DIR/plot.py"
+python3 "$APP_DIR/plot.py"
 ```
 
 `plot.py` reads `assets/data/` and writes every chart into `assets/figures/`;

@@ -1,27 +1,42 @@
 ## Getting Started
 
-1. Use a complete GVSOC SDK with its submodules initialized. The commands
-   below run from the **SDK root**, with this models checkout at `pulp/`,
-   rather than from the root of the standalone `gvsoc-pulp` repository.
-   Add the following line to the SDK's `Makefile`:
+All commands run from the **SDK root** (the `gvsoc` repository, with this
+models checkout at `pulp/`), not from the standalone `gvsoc-pulp` repository.
+They need Linux x86-64 with `git`, `wget`, GCC/G++ 11 or newer, CMake 3.18 or
+newer and Python 3 with `pip`, preferably in an environment of your choice
+(venv, conda, ...) activated before the commands below.
 
-   ```makefile
-   include pulp/pulp/chips/softhier/softhier.mk
-   ```
+### Setup
 
-2. From the root directory, run the following command to install the required toolchains:
+Once, from the SDK root:
 
-   ```bash
-   source pulp/pulp/chips/softhier/softhier_init.sh
-   ```
+```bash
+git submodule update --init --recursive      # keep pulp/ on the branch to simulate
+echo "include pulp/pulp/chips/softhier/softhier.mk" >> Makefile
+make sh-setup
+```
 
-3. Ensure that the host compilers (`CC`, `CXX`) and `CMAKE` are correctly set,
-   and that `riscv32-unknown-elf-g++` and `riscv32-unknown-elf-objdump` are in
-   `PATH` for the firmware. The 2D mesh also needs the SDK's compatible
-   SystemC/DRAMSys installation and its HBM resource files; see the explicit
-   prerequisites and environment checks in the experiment guide below.
+`sh-setup` installs the Python requirements into the active Python, builds
+SystemC and the DRAMSys library in `third_party/` (if the prebuilt library does
+not load, DRAMSys is rebuilt, about 40 minutes) and downloads the RISC-V
+toolchain to `third_party/toolchain/`.
 
-4. Compile the SoftHier hardware:
+In every new shell, with your Python environment active:
+
+```bash
+source pulp/pulp/chips/softhier/sourceme.sh
+```
+
+It puts SystemC, DRAMSys and the toolchain on the paths and sets `DRAMSYS_PATH` to [`dramsys/`](dramsys), whose
+`dramsys_configs` links to the SDK's `add_dramsyslib_patches/dramsys_configs`:
+DRAMSys reads the repository's configurations (HBM4 timings, address mapping)
+as they are, and loads the library from `LD_LIBRARY_PATH`, not the prebuilt one
+next to the configurations, which is linked against SystemC 2.3.3. At start-up
+the simulator prints `DRAMSYS_PATH: ... (from env)`.
+
+### Build and run
+
+1. Compile the SoftHier hardware:
 
    ```bash
    make sh-hw
@@ -32,7 +47,7 @@
    keep `pulp/` on the branch you intend to simulate. The SDK's `make all`
    includes a submodule checkout step and can restore its pinned revision.
 
-5. Compile the SoftHier software:
+2. Compile the SoftHier software:
 
    ```bash
    make sh-sw
@@ -79,17 +94,30 @@
    triples scalar latency but costs large DMA copies only about 2%. The code is
    in the git history.
 
-6. Run the simulation:
+3. Run the simulation:
 
    ```bash
    make sh-run
    ```
 
-   To collect simulation outputs in a separate directory, use
-   `make sh-run RUN_ARGS="--work-dir=/path/to/run-directory"`. The firmware
-   remains in the SDK's `sw_build/` directory.
+   Options:
 
-7. Chips with specific topologies can be called as follows:
+   | Option | Effect |
+   | --- | --- |
+   | `RUN_DIR=<dir>` | runs in `<dir>`: a copy of the firmware, the DRAMSys databases (`*.tdb`) and `simulation.log`, also shown on the terminal |
+   | *(none)* | traces RedMulE and the iDMA of cluster 0 |
+   | `SH_TRACE_ARGS=` | no traces, for benchmarks |
+   | `SH_TRACE_ARGS="--trace=<path>"` | traces the components whose path matches `<path>`; add `--trace-level=trace` for more detail |
+
+   The apps' guides use `RUN_DIR=build/sh_runs/<app>`: `build/` is ignored by git,
+   but `make clean` deletes it.
+
+   Useful traces: `--trace=/system/cluster_0/idma` (DMA bursts of cluster 0).
+   Don't trace the HBM channels (`/system/hbm_chan_*`): they log every byte,
+   gigabytes per minute. Every DRAM command is in the `*.tdb` databases
+   instead, which the apps' `query_dram.py` reads.
+
+4. Chips with specific topologies can be called as follows:
 
    ```bash
       make sh-hw TOPOLOGY=[topology]
