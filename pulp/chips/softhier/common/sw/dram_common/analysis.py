@@ -30,6 +30,64 @@ WHERE t.Command IN ('R', 'W')
 """
 
 
+ROW_COLUMNS = (
+    "transactions",
+    "dram_bytes",
+    "activates",
+    "bursts_per_activate",
+    "bus_window_ns",
+    "bus_GB_per_s",
+    "banks",
+    "pc_bank_groups",
+)
+
+
+def row_counts(fields, rows, directory, low, high):
+    """ROW_QUERY over channel 0's reads in [low, high) for each sample: one CSV row each."""
+    paths = list(directory.glob("DRAMSysRecordable0_*.tdb"))
+    if len(paths) != 1:
+        raise ValueError(f"Expected one database for channel 0, found {len(paths)}")
+    with closing(sqlite3.connect(paths[0].resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        if db.execute("SELECT UnitOfTime FROM GeneralInfo").fetchone() != ("PS",):
+            raise ValueError("Expected picosecond timestamps")
+        for row in rows:
+            key = tuple(row[field] for field in fields)
+            count, data, acts, begin, end, banks, groups, writes = db.execute(
+                ROW_QUERY, (row["start_ps"], row["end_ps"], low, high)
+            ).fetchone()
+            if writes or not count:
+                raise ValueError(f"Expected only reads in sample {key}")
+            if data < row["bytes"]:
+                raise ValueError(f"DRAM moved fewer bytes than requested: {key}")
+            yield (
+                *key,
+                count,
+                data,
+                acts,
+                f"{count / max(acts, 1):.2f}",
+                f"{(end - begin) / 1000:.3f}",
+                f"{data * 1000 / (end - begin):.6f}",
+                banks,
+                groups,
+            )
+
+
+def row_counts_main(fields, measurements, low, high):
+    parser = argparse.ArgumentParser(description="Count the DRAM row openings of each sample")
+    parser.add_argument("log", type=Path)
+    parser.add_argument("database_dir", type=Path)
+    args = parser.parse_args()
+    try:
+        rows = list(
+            row_counts(fields, measurements(args.log.read_text()), args.database_dir, low, high)
+        )
+    except (OSError, ValueError, sqlite3.Error) as error:
+        parser.exit(1, f"{error}\n")
+    writer = csv.writer(sys.stdout)
+    writer.writerow((*fields, *ROW_COLUMNS))
+    writer.writerows(rows)
+
+
 def require_success(log, name, prefix):
     if f"{prefix} errors=0" not in log or f"{name}: OK" not in log or f"{name}: FAILED" in log:
         raise ValueError("Expected a successful data check")
