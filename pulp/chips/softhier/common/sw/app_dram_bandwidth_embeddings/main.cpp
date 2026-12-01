@@ -41,7 +41,6 @@ static constexpr uint32_t SAMPLES = 21;
 // HBM channel 0 offsets of the table: every piece size uses the whole region.
 static constexpr uint32_t TABLE = 4 * 1024 * 1024;
 static constexpr uint32_t TABLE_BYTES = 48 * 1024 * 1024;
-static constexpr uint32_t PATTERN_MASK = MAX_BYTES / sizeof(uint32_t) - 1;
 // TCDM: token IDs of the current sample, then the rows read.
 static constexpr uint32_t IDS = local(0x30000);
 static constexpr uint32_t BUFFER = local(0x40000);
@@ -56,12 +55,6 @@ static_assert(TOKENS * sizeof(uint32_t) <= MAX_BYTES, "The tags of a sample must
 // The block and contiguous samples of every piece size read their own rows.
 static_assert(2 * SAMPLES * TOKENS * (256 + 512 + 1024 + 2048 + 4096 + 8192) <= TABLE_BYTES,
               "The contiguous windows must fit in the table");
-
-static void fence()
-{
-    // The runtime's DMA intrinsics do not have compiler memory clobbers.
-    asm volatile("fence rw, rw" ::: "memory");
-}
 
 // The first word of every row is tagged with its offset, so reading the wrong
 // row is detected even though the fill pattern repeats every 64 KiB.
@@ -132,11 +125,8 @@ static void make_ids(uint32_t piece, Order order, uint32_t sample, uint32_t *ids
 // sample will read. Tagging just before a sample would leave its DRAM rows open.
 static void initialize_hbm()
 {
+    fill_hbm(TABLE, TABLE_BYTES);
     volatile uint32_t *source = (volatile uint32_t *)SRC;
-    for (uint32_t i = 0; i < MAX_BYTES / sizeof(uint32_t); ++i)
-        source[i] = pattern(i);
-    for (uint32_t offset = 0; offset < TABLE_BYTES; offset += MAX_BYTES)
-        copy(ARCH_HBM_START_BASE + TABLE + offset, SRC, MAX_BYTES);
     uint32_t *ids = (uint32_t *)IDS;
     for (uint32_t piece : PIECES)
         for (uint32_t order = 0; order < ORDERS; ++order)

@@ -17,6 +17,7 @@ static_assert((uint64_t)ARCH_HBM_START_BASE +
               "The HBM map must fit in the 32-bit address space");
 
 static constexpr uint32_t MAX_BYTES = 64 * 1024;
+static constexpr uint32_t PATTERN_MASK = MAX_BYTES / sizeof(uint32_t) - 1;
 static constexpr uint32_t REPEATS = 8;
 static constexpr uint32_t SRC = local(0x1000);
 static constexpr uint32_t DST = SRC + MAX_BYTES;
@@ -29,13 +30,18 @@ static uint32_t pattern(uint32_t i, uint32_t cluster = 0)
     return 0x5a5a0000u ^ (i * 2654435761u) ^ (cluster * 0x01010101u);
 }
 
-static void copy(uint32_t dst, uint32_t src, uint32_t bytes)
+static void fence()
 {
     // The runtime's DMA intrinsics do not have compiler memory clobbers.
     asm volatile("fence rw, rw" ::: "memory");
+}
+
+static void copy(uint32_t dst, uint32_t src, uint32_t bytes)
+{
+    fence();
     flex_dma_async_1d((uint64_t)dst, (uint64_t)src, bytes);
     flex_dma_async_wait_all();
-    asm volatile("fence rw, rw" ::: "memory");
+    fence();
 }
 
 static uint32_t check(uint32_t address, uint32_t bytes, uint32_t first, uint32_t cluster = 0,
@@ -69,4 +75,14 @@ static void fill_source(uint32_t cluster)
     volatile uint32_t *src = (volatile uint32_t *)SRC;
     for (uint32_t i = 0; i < MAX_BYTES / sizeof(uint32_t); ++i)
         src[i] = pattern(i, cluster);
+}
+
+// Repeat the 64 KiB staging pattern over `bytes` of HBM channel 0 from `offset`.
+// With `offset` on a pattern period, the word at offset o holds
+// pattern((o / 4) & PATTERN_MASK).
+static void fill_hbm(uint32_t offset, uint32_t bytes)
+{
+    fill_source(0);
+    for (uint32_t done = 0; done < bytes; done += MAX_BYTES)
+        copy(ARCH_HBM_START_BASE + offset + done, SRC, MAX_BYTES);
 }

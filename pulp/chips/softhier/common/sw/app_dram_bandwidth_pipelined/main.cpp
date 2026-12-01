@@ -30,7 +30,6 @@ static constexpr uint32_t BUFFER = local(0x40000);
 // block is read twice.
 static constexpr uint32_t REGION = 4 * 1024 * 1024;
 static constexpr uint32_t REGION_BYTES = 52 * 1024 * 1024;
-static constexpr uint32_t PATTERN_MASK = MAX_BYTES / sizeof(uint32_t) - 1;
 
 static_assert(DST + MAX_BYTES <= BUFFER, "Staging and timed buffers must not overlap");
 static_assert(0x40000 + LAST_BYTES / 2 <= ARCH_CLUSTER_TCDM_SIZE - 16,
@@ -39,12 +38,6 @@ static_assert(LAST_BYTES == ARCH_CLUSTER_TCDM_SIZE, "A 1 MiB block fills the who
 static_assert(REGION + REGION_BYTES <= ARCH_HBM_NODE_ADDR_SPACE,
               "The region must fit in HBM channel 0");
 static_assert(REGION % MAX_BYTES == 0, "The region must start on a pattern period");
-
-static void fence()
-{
-    // The runtime's DMA intrinsics do not have compiler memory clobbers.
-    asm volatile("fence rw, rw" ::: "memory");
-}
 
 // The first word of every block is tagged with its address, so reading the
 // wrong block is detected even though the pattern repeats every 64 KiB.
@@ -74,11 +67,8 @@ static uint32_t destination_buffer(uint32_t bytes)
 // Fill the region with the 64 KiB staging pattern, then tag every block.
 static void initialize_hbm()
 {
+    fill_hbm(REGION, REGION_BYTES);
     volatile uint32_t *source = (volatile uint32_t *)SRC;
-    for (uint32_t i = 0; i < MAX_BYTES / sizeof(uint32_t); ++i)
-        source[i] = pattern(i);
-    for (uint32_t offset = 0; offset < REGION_BYTES; offset += MAX_BYTES)
-        copy(ARCH_HBM_START_BASE + REGION + offset, SRC, MAX_BYTES);
     uint32_t cursor = REGION;
     for (uint32_t bytes = FIRST_BYTES; bytes <= LAST_BYTES; bytes *= 2)
         for (uint32_t sample = 0; sample < samples(bytes); ++sample)

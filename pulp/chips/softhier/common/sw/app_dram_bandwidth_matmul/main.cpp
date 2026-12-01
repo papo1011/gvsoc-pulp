@@ -36,7 +36,6 @@ static constexpr uint32_t COPY_BYTES = 32 * 1024;
 static constexpr uint32_t BUFFER = local(0x40000);
 static constexpr uint32_t REGION = 4 * 1024 * 1024;
 static constexpr uint32_t REGION_BYTES = 48 * 1024 * 1024;
-static constexpr uint32_t PATTERN_MASK = MAX_BYTES / sizeof(uint32_t) - 1;
 
 static_assert(DST + MAX_BYTES <= BUFFER, "Staging and timed buffers must not overlap");
 static_assert(0x40000 + REPEATS * COPY_BYTES <= ARCH_CLUSTER_TCDM_SIZE - 16,
@@ -44,12 +43,6 @@ static_assert(0x40000 + REPEATS * COPY_BYTES <= ARCH_CLUSTER_TCDM_SIZE - 16,
 static_assert(REGION + REGION_BYTES <= ARCH_HBM_NODE_ADDR_SPACE,
               "The region must fit in HBM channel 0");
 static_assert(REGION % MAX_BYTES == 0, "The region must start on a pattern period");
-
-static void fence()
-{
-    // The runtime's DMA intrinsics do not have compiler memory clobbers.
-    asm volatile("fence rw, rw" ::: "memory");
-}
 
 // The matrix has `height` rows of `stride` bytes. Its first `height` lines are
 // the first column block; the next lines continue in the block to its right, as
@@ -82,15 +75,6 @@ static bool fits(const Layout &l)
 {
     const uint32_t last = SAMPLES * REPEATS * l.lines - 1;
     return l.height >= l.lines && (last / l.height + 1) * l.run <= l.stride;
-}
-
-static void initialize_hbm()
-{
-    volatile uint32_t *source = (volatile uint32_t *)SRC;
-    for (uint32_t i = 0; i < MAX_BYTES / sizeof(uint32_t); ++i)
-        source[i] = pattern(i);
-    for (uint32_t offset = 0; offset < REGION_BYTES; offset += MAX_BYTES)
-        copy(ARCH_HBM_START_BASE + REGION + offset, SRC, MAX_BYTES);
 }
 
 // The region repeats the 64 KiB pattern, so a word's expected value follows from
@@ -160,7 +144,7 @@ int main()
         return 0;
 
     printf("[dram-matmul] copy_bytes=%u samples=%u in_flight=%u\n", COPY_BYTES, SAMPLES, REPEATS);
-    initialize_hbm();
+    fill_hbm(REGION, REGION_BYTES);
     // Let posted setup writes drain before the first timed copy.
     const uint64_t deadline = flex_time_ps() + 100000000; // 100 us, untimed.
     while (flex_time_ps() < deadline)
