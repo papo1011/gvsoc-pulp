@@ -59,7 +59,7 @@ the simulator prints `DRAMSYS_PATH: ... (from env)`.
    pulp/pulp/chips/softhier/common/sw/app_example
    ```
 
-   Four HBM benchmarks are available:
+   Five HBM benchmarks are available:
 
    - [`app_dram_bandwidth_sequential`](common/sw/app_dram_bandwidth_sequential/README.md):
      one cluster reading local HBM, one DMA copy at a time, doubling the size
@@ -74,6 +74,10 @@ the simulator prints `DRAMSYS_PATH: ... (from env)`.
      the embedding lookup of an LLM, one table row per token in token order,
      whole rows or the slice one channel holds when the table is split by
      columns.
+   - [`app_dram_bandwidth_layout`](common/sw/app_dram_bandwidth_layout/README.md):
+     the data layouts the HBM address mapping handles badly: tile column loads
+     from power-of-two matrix rows of 16 KiB to 1 MiB, and two arrays read in
+     turn at distances that put them in the same banks.
 
    Select one when building the software:
 
@@ -82,6 +86,7 @@ the simulator prints `DRAMSYS_PATH: ... (from env)`.
    make sh-sw TOPOLOGY=2d_mesh app=pulp/pulp/chips/softhier/common/sw/app_dram_bandwidth_pipelined
    make sh-sw TOPOLOGY=2d_mesh app=pulp/pulp/chips/softhier/common/sw/app_dram_bandwidth_matmul
    make sh-sw TOPOLOGY=2d_mesh app=pulp/pulp/chips/softhier/common/sw/app_dram_bandwidth_embeddings
+   make sh-sw TOPOLOGY=2d_mesh app=pulp/pulp/chips/softhier/common/sw/app_dram_bandwidth_layout
    ```
 
    Without `app=...`, `sh-sw` builds `app_example`. The DRAM apps initialize
