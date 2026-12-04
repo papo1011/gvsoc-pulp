@@ -1,17 +1,14 @@
 #!/usr/bin/env python3
-"""Draw the data-layout sweep's figures, one chart per image, from the CSVs in a
-directory (by default assets/data/hbm4/, into assets/figures/).
+"""Draw the data-layout sweep's figures, one chart per image, from the bandwidth.csv
+in a directory (by default assets/data/hbm4/, into assets/figures/).
 
-  bandwidth.png     row_length test: bandwidth for each matrix row length and run
-  banks.png         row_length test: banks a sample reads from (needs dram.csv)
-  row_openings.png  operand_distance test: DRAM row openings per sample
-                    (needs dram.csv)
+  collapse.png  power-of-two matrix rows: tile loads against the same bytes packed
+  fixes.png     a 256 KiB row padded, or of a length that is not a power of two
 """
 
 import argparse
 import csv
 from pathlib import Path
-from statistics import median
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -20,61 +17,56 @@ from dram_common import plot_sweep as plot
 plt = plot.plt
 HERE = Path(__file__).resolve().parent
 DATA, FIGURES = HERE / "assets/data/hbm4", HERE / "assets/figures"
-BANKS = 64  # 2 pseudo-channels x 8 bank groups x 4 banks in one HBM channel
-SAMPLE_BYTES = 64 * 1024  # bytes an operand_distance sample reads (32 KiB per array)
-DRAM_ROW_BYTES = 1024
-# Row lengths in firmware order: four powers of two, then the two controls.
-ROW_LENGTHS = {
-    16384: "16 KiB",
-    65536: "64 KiB",
+# Tile width (bytes read from each matrix row): label and color, the same in both figures.
+RUNS = {32: ("32 B per row (one burst)", "#2a78d6"), 256: ("256 B per row", "#eb6834")}
+POWERS_OF_TWO = (16384, 65536, 262144, 1048576)
+FIXES = {
     262144: "256 KiB",
-    1048576: "1 MiB",
-    256512: "256512 B\n(lm_head)",
     262208: "256 KiB\n+ 64 B",
+    270400: "256 KiB\n+ 8 KiB + 64 B",
+    256512: "256512 B\n(lm_head)",
 }
-POWERS_OF_TWO = 4
-RUNS = {32: ("32 B runs (one burst)", "#2a78d6"), 256: ("256 B runs", "#eb6834")}
-# Operand distances; one array (distance 0) is logged with stride = run = 512.
-DISTANCES = {
-    512: "One\narray",
-    16384: "16 KiB",
-    32768: "32 KiB",
-    65536: "64 KiB",
-    262144: "256 KiB",
-    1048576: "1 MiB",
-    1048640: "1 MiB\n+ 64 B",
-}
-TWO_ARRAYS = "#2a78d6"
-ONE_ARRAY = "#6f6f6f"
+GB_TICKS = (0.5, 1, 2, 4, 8, 16, 32, 64)
+BOTTOM = GB_TICKS[0]
 
 
 def load(path):
+    """{(run, stride): median GB/s} of the row_length test; packed rows have stride = run."""
     with Path(path).open() as source:
-        return list(csv.DictReader(source))
+        return {
+            (int(row["run"]), int(row["stride"])): float(row["median_GB_per_s"])
+            for row in csv.DictReader(source)
+            if row["test"] == "row_length"
+        }
 
 
-def medians(dram, field):
-    """Median of a dram.csv field for each (test, run, stride) point."""
-    points = {}
-    for row in dram:
-        key = row["test"], int(row["run"]), int(row["stride"])
-        points.setdefault(key, []).append(float(row[field]))
-    return {key: median(values) for key, values in points.items()}
-
-
-def axes(title, ylabel, labels, xlabel):
+def axes(title, xlabel):
     figure, axis = plt.subplots(figsize=(8, 4.6))
-    axis.set_xticks(range(len(labels)), labels)
+    axis.set_yscale("log", base=2)
+    axis.set_yticks(GB_TICKS, [f"{tick:g}" for tick in GB_TICKS])
+    axis.minorticks_off()
+    axis.set_ylim(BOTTOM, 200)  # room for the legend above the packed lines
+    axis.set_ylabel("Bandwidth (GB/s)")
     axis.set_xlabel(xlabel)
-    axis.set_ylabel(ylabel)
     axis.set_title(title, loc="left")
-    axis.grid(axis="x", visible=False)
     axis.set_axisbelow(True)
     return figure, axis
 
 
+def packed_lines(axis, values):
+    """The same bytes read packed, one dashed line per tile width."""
+    for run, (label, color) in RUNS.items():
+        axis.axhline(
+            values[run, run],
+            color=color,
+            linewidth=1.2,
+            linestyle="--",
+            label=f"{label.split(' (')[0]}, same bytes packed",
+        )
+
+
 def save(figure, axis, path, **legend):
-    axis.legend(loc="upper left", **legend)
+    axis.legend(**legend)
     figure.tight_layout()
     path.parent.mkdir(parents=True, exist_ok=True)
     figure.savefig(path, dpi=160)
@@ -82,82 +74,50 @@ def save(figure, axis, path, **legend):
     plt.close(figure)
 
 
-def row_length_bars(values, title, ylabel, path, reference, reference_label, top):
-    """Grouped bars, one group per row length and one bar per run."""
+def collapse_figure(values, path):
     figure, axis = axes(
-        title, ylabel, list(ROW_LENGTHS.values()), "Matrix row length (stride between lines)"
+        "Power-of-two matrix rows, one cluster and its HBM channel",
+        "Matrix row length (bytes from one tile row to the next)",
     )
+    axis.set_xscale("log", base=2)
+    axis.set_xticks(POWERS_OF_TWO, [plot.size_label(stride) for stride in POWERS_OF_TWO])
+    axis.set_xlim(POWERS_OF_TWO[0] / 1.5, POWERS_OF_TWO[-1] * 1.5)
+    axis.minorticks_off()
+    for run, (label, color) in RUNS.items():
+        axis.plot(
+            POWERS_OF_TWO,
+            [values[run, stride] for stride in POWERS_OF_TWO],
+            color=color,
+            marker="o",
+            label=label,
+        )
+    packed_lines(axis, values)
+    save(figure, axis, path, loc="upper left", ncol=2)
+
+
+def fixes_figure(values, path):
+    figure, axis = axes(
+        "Fixing a 256 KiB row: padding or a length that is not a power of two",
+        "Matrix row length",
+    )
+    axis.set_xticks(range(len(FIXES)), list(FIXES.values()))
+    axis.grid(axis="x", visible=False)
     width = 0.38
     for index, (run, (label, color)) in enumerate(RUNS.items()):
-        offset = (index - 0.5) * width
+        positions = [position + (index - 0.5) * width for position in range(len(FIXES))]
+        heights = [values[run, stride] for stride in FIXES]
         axis.bar(
-            [position + offset for position in range(len(ROW_LENGTHS))],
-            [values["row_length", run, stride] for stride in ROW_LENGTHS],
+            positions,
+            [height - BOTTOM for height in heights],
             width,
+            bottom=BOTTOM,
             color=color,
             label=label,
         )
-    # Powers of two on the left, the two controls on the right.
-    axis.axvline(POWERS_OF_TWO - 0.5, color="#bbbbbb", linewidth=1, linestyle=":")
-    axis.axhline(
-        reference, color=plot.REFERENCE, linewidth=1, linestyle="--", label=reference_label
-    )
-    axis.set_ylim(0, top)
-    # Below the reference line, above the short bars on the left.
-    save(figure, axis, path, bbox_to_anchor=(0, 0.86))
-
-
-def bandwidth_figure(rows, path):
-    values = {
-        (row["test"], int(row["run"]), int(row["stride"])): float(row["median_GB_per_s"])
-        for row in rows
-    }
-    row_length_bars(
-        values,
-        "Tile column loads, one cluster and its HBM channel",
-        "Bandwidth (GB/s)",
-        path,
-        plot.PEAK_GB_PER_S,
-        f"Channel peak ({plot.PEAK_GB_PER_S:g} GB/s)",
-        plot.PEAK_GB_PER_S * 1.12,
-    )
-
-
-def banks_figure(dram, path):
-    row_length_bars(
-        medians(dram, "banks"),
-        "Banks a tile column load reads from",
-        "Banks used in a sample",
-        path,
-        BANKS,
-        f"All {BANKS} banks of the channel",
-        BANKS * 1.12,
-    )
-
-
-def row_openings_figure(dram, path):
-    values = medians(dram, "activates")
-    figure, axis = axes(
-        "Two arrays read in turn, 512 B of each",
-        "Row openings per sample (64 KiB)",
-        list(DISTANCES.values()),
-        "Distance between the two arrays",
-    )
-    axis.bar(
-        range(len(DISTANCES)),
-        [values["operand_distance", 512, distance] for distance in DISTANCES],
-        0.6,
-        color=[ONE_ARRAY] + [TWO_ARRAYS] * (len(DISTANCES) - 1),
-    )
-    minimum = SAMPLE_BYTES // DRAM_ROW_BYTES
-    axis.axhline(
-        minimum,
-        color=plot.REFERENCE,
-        linewidth=1,
-        linestyle="--",
-        label=f"Each 1 KiB DRAM row opened once ({minimum})",
-    )
-    save(figure, axis, path)
+        for position, height in zip(positions, heights):
+            axis.text(position, height * 1.08, f"{height:.1f}", ha="center", fontsize=9)
+    packed_lines(axis, values)
+    save(figure, axis, path, loc="upper left", ncol=2)
 
 
 def main():
@@ -169,11 +129,9 @@ def main():
     args = parser.parse_args()
     data = args.directory
     out = args.output_dir or (FIGURES if data.resolve() == DATA else data)
-    bandwidth_figure(load(data / "bandwidth.csv"), out / "bandwidth.png")
-    if (data / "dram.csv").exists():
-        dram = load(data / "dram.csv")
-        banks_figure(dram, out / "banks.png")
-        row_openings_figure(dram, out / "row_openings.png")
+    values = load(data / "bandwidth.csv")
+    collapse_figure(values, out / "collapse.png")
+    fixes_figure(values, out / "fixes.png")
 
 
 if __name__ == "__main__":

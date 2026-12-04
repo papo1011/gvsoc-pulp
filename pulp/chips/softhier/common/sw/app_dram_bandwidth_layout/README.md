@@ -1,73 +1,126 @@
 # Local HBM bandwidth: data layout
 
-Which data layouts does the HBM address mapping handle badly? This app reads
-layouts that send every read to a new row in the same few banks: tile column
-loads from long matrix rows, and two arrays read in turn. The DM core of
-cluster 0 copies them from HBM 0 into TCDM with 2D DMAs. There is no compute:
-only the loads.
+How much does the layout of a matrix cost, with the DRAM address mapping fixed?
+The DM core of cluster 0 loads tile columns from matrices with different row
+lengths, and two arrays read in turn, from its own HBM channel. There is no
+compute: only the loads.
+
+**In short**
+
+- **Power-of-two rows from 16 KiB collapse.** A tile 256 B wide loads at
+  8–23 GB/s instead of 62.8 GB/s for the same bytes packed; 32 B wide, at
+  0.8–2.9 GB/s instead of 30.4.
+- **The cause is the address mapping.** Rows a power of two apart differ only
+  in row and bank bits, so every tile row opens a new DRAM row in the same few
+  banks.
+- **A small pad fixes most of it.** Padding a 256 KiB row by 8 KiB + 64 B (3%
+  more memory) gives 16.5 and 33.8 GB/s instead of 0.8 and 8.0: the most the
+  DRAM allows when every tile row opens a new DRAM row.
 
 > **Simulator setup.** As in the
 > [sequential sweep](../app_dram_bandwidth_sequential/README.md): DRAMSys with
 > the repository's HBM4 timings, asynchronous wide-port arbiter, iDMA writing
-> read data to TCDM in 512 B chunks. One cluster reads its own channel.
-
-## The address mapping
-
-DRAMSys (`am_hbm4_emu_16Gb_pc_brc.json`) splits a channel address like this:
-
-| Address bits | Select |
-| --- | --- |
-| 0–5 | 64 B of one row (two 32 B bursts) |
-| 6 | the pseudo-channel |
-| 7–8, 13 | the bank group |
-| 9–12 | more columns of the same row |
-| 14–15, 18 and up | the row |
-| 16–17 | the bank |
-
-Bits 6, 7–8, 13 and 16–17 pick one of the channel's 64 banks (2
-pseudo-channels × 8 bank groups × 4 banks); bits 14–15 and from 18 up pick only
-the row. Lines `stride` bytes apart differ by multiples of the stride, so a
-stride of 2^p never changes the bits below p: **from 16 KiB (2^14) on,
-consecutive lines stay in the same pseudo-channel and bank group; from 256 KiB
-(2^18) on, in the same bank, each in a new row.** A bank opens a row at most
-every 45 ns (`tRC`), and each pseudo-channel at most four rows every 15 ns
-(`tFAW`).
+> read data to TCDM in 512 B chunks.
 
 ## What is measured
 
-A sample issues its 2D copies back to back and waits once:
-**bandwidth = bytes of the sample / elapsed time.** Five samples per point, each
-reading lines no earlier sample read, after an untimed pseudo-random wait of
-0–3.9 µs that keeps them from locking onto the DRAM refresh
+**row_length:** a 2D DMA reads a tile column, `run` bytes (32 or 256) from each
+of up to 256 matrix rows, `stride` bytes apart; a sample is eight such copies
+issued back to back with one wait. The row lengths are the powers of two from
+16 KiB to 1 MiB, and around 256 KiB the row padded by 64 B and by 8 KiB + 64 B
+and a row of Llama-3-8B's `lm_head` (128256 BF16 values, 256512 B). The
+reference reads the same bytes packed (stride = run).
+
+**operand_distance:** two arrays read in turn, 512 B of each, like the two
+operands of a kernel, at different distances between their starts.
+
+**bandwidth = bytes of the sample / elapsed time**, five samples per point,
+each on lines no earlier sample read, after an untimed pseudo-random wait that
+keeps them from locking onto the DRAM refresh
 ([why](../app_dram_bandwidth_sequential/README.md#why-small-copies-are-noisy)).
-
-**row_length** reads a tile column: `run` bytes from each matrix row, rows
-`stride` bytes apart, in eight copies of up to 256 rows (48 at 1 MiB, the rows
-that fit in the 48 MiB region). After a full pass down the column, the copies
-move `run` bytes right, to the next tile column. Runs of 32 B (one burst) and
-256 B.
-
-| Row length (stride) | Changes between lines |
-| --- | --- |
-| 16 KiB | row bits 14–15, then bank bits 16–17 |
-| 64 KiB | bank bits 16–17, then the row |
-| 256 KiB, 1 MiB | the row only |
-| 256512 B | bits 9 and up, so also bank group 13 and the bank: a row of Llama-3-8B's `lm_head` (128256 BF16 values) |
-| 256 KiB + 64 B | bits 6 and up: the worst stride padded by 64 B |
-
-**operand_distance** reads two arrays in turn, 512 B of each
-(`A₀ B₀ A₁ B₁ …`), like the two operands of a kernel: 32 KiB of each per
-sample, in 64 copies of 1 KiB. What varies is the distance between their
-starts: 16, 32, 256 KiB and 1 MiB change only row bits, 64 KiB a bank bit,
-1 MiB + 64 B also the pseudo-channel. One array alone is the reference.
-
 After timing, the app checks the last copy of each sample against the pattern
 written at setup. Code: [main.cpp](main.cpp).
+
+## Results
+
+One run on 2026-12-03; all 115 samples passed the data check. The numbers are
+in [assets/data/hbm4/](assets/data/hbm4/), with the memspec of the run.
+
+### Power-of-two rows
+
+![Power-of-two matrix rows](assets/figures/collapse.png)
+
+Solid lines: tile loads at each power-of-two row length, for tiles 32 B and
+256 B wide. Dashed: the same bytes read packed. Both axes are logarithmic.
+
+The mapping (see the [matmul sweep](../app_dram_bandwidth_matmul/README.md#why-where-the-addresses-land))
+picks the pseudo-channel and the bank group with address bits 6–8 and 13, the
+bank with bits 16–17, and only the row with bits 14–15 and from 18 up. Rows
+2^p bytes apart differ only from bit p up: from 16 KiB the tile rows stay in
+one pseudo-channel and bank group, from 256 KiB in a single bank. Each tile row
+then opens a new DRAM row, and a bank opens one every 45 ns (`tRC`):
+32 B / 45 ns = **0.7 GB/s**, the 0.8 GB/s measured at 256 KiB.
+
+### Fixes
+
+![Fixing a 256 KiB row](assets/figures/fixes.png)
+
+Rows of about 256 KiB: a power of two, padded, or of a length that is not a
+power of two. Dashed: the same bytes packed.
+
+- **+64 B** moves the pseudo-channel and bank-group bits from one tile row to
+  the next, but never the bank bits: 10× faster for 32 B tiles, 2.2× for 256 B.
+- **+8 KiB + 64 B** also moves bank-group bit 13 and, every eight rows, the
+  bank: all 64 banks, 16.5 and 33.8 GB/s.
+- **The `lm_head` row** (256512 B) is a multiple of 512 B, so it leaves bits
+  6–8 unchanged: 33.5 GB/s with 256 B tiles, which span bits 6 and 7
+  themselves, but 5.6 with 32 B tiles.
+
+Spread over the banks, every tile row still opens a DRAM row, and a
+pseudo-channel opens at most four rows every 15 ns (`tFAW`):
+2 × 4 × 32 B / 15 ns = **17.1 GB/s** for 32 B tiles and
+2 × 4 × 64 B / 15 ns = **34.1 GB/s** for 256 B tiles (64 B per opening). The
+8 KiB + 64 B pad reaches both. Packed rows go faster because they read whole
+DRAM rows; wider tiles move the ceiling up (see the matmul sweep).
+
+| Row length | 32 B tiles | 256 B tiles |
+| --- | ---: | ---: |
+| packed (reference) | 30.4 GB/s | 62.8 GB/s |
+| 16 KiB | 2.8 GB/s | 22.6 GB/s |
+| 64 KiB | 2.9 GB/s | 23.4 GB/s |
+| 256 KiB | 0.8 GB/s | 8.0 GB/s |
+| 1 MiB | 1.4 GB/s | 11.0 GB/s |
+| 256 KiB + 64 B | 8.5 GB/s | 17.6 GB/s |
+| 256 KiB + 8 KiB + 64 B | 16.5 GB/s | 33.8 GB/s |
+| 256512 B (`lm_head`) | 5.6 GB/s | 33.5 GB/s |
+
+### Two arrays read in turn
+
+| Distance between the arrays | DRAM row openings per 64 KiB | Bandwidth |
+| --- | ---: | ---: |
+| one array (reference) | 68 | 23.9 GB/s |
+| 64 KiB: differ in a bank bit | 72 | 23.9 GB/s |
+| 16 KiB to 1 MiB: differ only in row bits | 356–412 | 23.2–23.9 GB/s |
+
+At distances that change only row bits the two arrays share their banks, and
+each switch closes the row the other one still needs: five to six times more
+row openings. **This run cannot show what that costs**: issuing 64 small copies per
+sample limits one cluster to about 24 GB/s, the reference included, and the
+DRAM is idle more than half of the time. Several clusters on one channel would
+load it enough to tell.
+
+## For the compiler
+
+- **Avoid power-of-two matrix rows of 16 KiB and more under narrow tiles**, or
+  pad them so that the pad also changes the bank-group and bank bits (8 KiB +
+  64 B here).
+- **Place arrays read together at distances that differ in a bank bit**, not
+  only in row bits.
 
 ## Build and run
 
 From the SDK root, in a shell set up as in the [SoftHier guide](../../../README.md#setup)
-and after `make sh-hw`; the simulation takes about 7 minutes:
+and after `make sh-hw`; the simulation takes about 8 minutes:
 
 ```bash
 make sh-sw app=pulp/pulp/chips/softhier/common/sw/app_dram_bandwidth_layout
@@ -87,105 +140,9 @@ python3 $APP/plot.py .
 
 A good run ends with `[dram-layout] errors=0` and `SoftHier DRAM layout: OK`.
 `summarize.py` gives the median, min and max bandwidth of every point;
-`query_dram.py` counts, for every sample, the DRAM reads, row openings and
-banks in the channel 0 database.
-
-## Results
-
-One run on 2026-12-03; all 95 samples passed the data check. The numbers are in
-[assets/data/hbm4/](assets/data/hbm4/), with the memspec of the run (in the
-CSVs, one array appears as stride 512).
-
-### Tile column loads (`row_length`)
-
-![Tile column loads](assets/figures/bandwidth.png)
-
-Median bandwidth of five samples for each row length and run. Left of the
-dotted line the power-of-two rows, right the two controls; the dashed line is
-the channel's 64 GB/s.
-
-| Row length | 32 B runs | 256 B runs |
-| ---: | ---: | ---: |
-| 16 KiB | 2.8 GB/s | 22.6 GB/s |
-| 64 KiB | 2.9 GB/s | 23.4 GB/s |
-| 256 KiB | 0.8 GB/s | 8.0 GB/s |
-| 1 MiB | 1.4 GB/s | 11.0 GB/s |
-| 256512 B (`lm_head`) | 5.6 GB/s | 33.4 GB/s |
-| 256 KiB + 64 B | 8.5 GB/s | 17.6 GB/s |
-
-**Power-of-two rows collapse.** In every point each line opens a new row
-(`dram.csv`: one 32 B burst per opening with 32 B runs, two with 256 B runs),
-so what matters is how many banks share the openings.
-
-- **16 KiB:** 32 B runs go to 4 banks, 4 × 32 B / 45 ns = **2.8 GB/s**, as
-  measured. A 256 B run spans bits 0–7: 4 banks per line, 64 B per opening, so
-  16 × 64 B / 45 ns = 22.8 GB/s (measured 22.6). 64 KiB behaves the same.
-- **256 KiB:** a whole pass down the column stays in one bank,
-  32 B / 45 ns = **0.7 GB/s** (measured 0.8), about 1% of the channel. 1 MiB
-  does a little better because its copies are short (48 rows): several tile
-  columns, in other pseudo-channels and bank groups, are read at once.
-- **`lm_head` row:** with 256 B runs it reaches all 64 banks; the limit is then
-  `tFAW`, 2 × 4 × 64 B / 15 ns = **34.1 GB/s** (measured 33.4).
-- **64 B of padding** moves the pseudo-channel and bank-group bits from line to
-  line: 0.8 → 8.5 GB/s for 32 B runs, 8.0 → 17.6 GB/s for 256 B. It never
-  reaches bank bits 16–17, so it stays at 16 banks, below the `lm_head` row.
-
-![Banks used](assets/figures/banks.png)
-
-How many of the channel's 64 banks the reads of a sample touched (median of
-five samples, from `dram.csv`). Power-of-two rows use 4 to 32, the `lm_head`
-row with 256 B runs all 64. The count covers all eight copies of a sample,
-which move to the next tile column after each pass; one pass alone keeps fewer
-banks busy at the same time (a single one at 256 KiB).
-
-### Two arrays read in turn (`operand_distance`)
-
-![Row openings](assets/figures/row_openings.png)
-
-DRAM row openings per sample (median), for each distance between the arrays;
-grey is one array alone. The dashed line is the minimum: 64 KiB read means 64
-DRAM rows of 1 KiB. One array and 64 KiB sit exactly on it.
-
-| Distance | Changes | Row openings | Bursts per opening | Bandwidth |
-| --- | --- | ---: | ---: | ---: |
-| one array | – | 64 | 32 | 23.9 GB/s |
-| 16 KiB | row bit 14 | 361 | 5.7 | 23.7 GB/s |
-| 32 KiB | row bit 15 | 356 | 5.8 | 23.9 GB/s |
-| 64 KiB | bank bit 16 | 64 | 32 | 23.9 GB/s |
-| 256 KiB | row bit 18 | 411 | 5.0 | 23.2 GB/s |
-| 1 MiB | row bit 20 | 411 | 5.0 | 23.2 GB/s |
-| 1 MiB + 64 B | row bit 20, pseudo-channel | 412 | 5.0 | 23.2 GB/s |
-
-A 512 B block covers bits 0–8, so the blocks of A and B always share
-pseudo-channels and bank groups 7–8. When the distance changes only row bits,
-B's block falls in the banks of A's block, in another row: each switch closes a
-row the other array still needs. **About six times more openings**: 5 to 6
-bursts per opening instead of 32. At 64 KiB the arrays differ in bank bit 16
-and each keeps its own rows open. Shifting B by 64 B more does not help: the block
-already covers bit 6.
-
-**The bandwidth does not show it.** Every distance gets 23.2–23.9 GB/s, like one
-array: here the 64 small copies per sample set the pace, not the DRAM, whose
-data bus is busy only about 40% of the time. The extra openings fit in the idle
-time. With more traffic on the channel (larger copies, other clusters) they
-would cost bandwidth; this run does not measure that.
-
-### For the compiler
-
-- **Avoid power-of-two matrix rows of 16 KiB and more under narrow tiles**, e.g.
-  rows of 8192 BF16 values (the 8192-wide layers of Llama-3-70B). Shorter rows:
-  see the [matmul sweep](../app_dram_bandwidth_matmul/README.md).
-- **Or pad them:** 64 B already gives 2–10×. A pad that also changes bank-group
-  bit 13 and bank bits 16–17 between rows should reach the `lm_head` level; not
-  measured yet.
-- **Place operands read together at distances that differ in a bank bit**
-  (16–17), not only in row bits: 64 KiB apart kept the openings at the minimum.
-- **Or change the mapping:** XOR-ing the bank bits with row bits (DRAMSys
-  supports it) spreads power-of-two strides in hardware, without padding. Not
-  tested here.
-
-**What this sweep leaves out:** compute, writes of results, other clusters on
-the NoC and on the channel. It measures load bandwidth, not kernel time.
+`query_dram.py` counts the DRAM reads, row openings and banks of every sample
+in the channel 0 database. In both CSVs, packed rows and one array alone
+appear as stride = run.
 
 ## Regenerate the figures
 
@@ -194,7 +151,6 @@ APP_DIR="$PWD/pulp/pulp/chips/softhier/common/sw/app_dram_bandwidth_layout"
 python3 "$APP_DIR/plot.py"
 ```
 
-`plot.py` reads `assets/data/hbm4/` and writes every chart into
-`assets/figures/`; `banks.png` and `row_openings.png` need `dram.csv`. For a new
-run, `plot.py "$RUN_DIR"` draws the charts next to its CSVs (`--output-dir`
-changes this).
+`plot.py` reads `assets/data/hbm4/bandwidth.csv` and writes `collapse.png` and
+`fixes.png` into `assets/figures/`. For a new run, `plot.py "$RUN_DIR"` draws
+them next to its CSVs (`--output-dir` changes this).

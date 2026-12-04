@@ -15,7 +15,7 @@ from dram_common.analysis import require_success
 NAME = "SoftHier DRAM layout"
 PREFIX = "[dram-layout]"
 TILE_RUNS = (32, 256)
-ROW_LENGTHS = (16384, 65536, 262144, 1048576, 256512, 262208)
+ROW_LENGTHS = (0, 16384, 65536, 262144, 1048576, 262208, 270400, 256512)
 TILE_ROWS = 256
 OPERAND_BLOCK = 512
 OPERAND_DISTANCES = (0, 16384, 32768, 65536, 262144, 1048576, 1048640)
@@ -28,8 +28,9 @@ FIELDS = ("operation", "test", "cluster", "channel", "run", "stride", "sample")
 
 
 def points():
-    """Mirror the firmware order; distance 0 (one array) is logged as stride = run."""
-    rows = [("row_length", run, stride) for stride in ROW_LENGTHS for run in TILE_RUNS]
+    """Mirror the firmware order. Row length 0 (packed) and distance 0 (one array)
+    are logged as stride = run."""
+    rows = [("row_length", run, stride or run) for stride in ROW_LENGTHS for run in TILE_RUNS]
     operands = [
         ("operand_distance", OPERAND_BLOCK, stride or OPERAND_BLOCK) for stride in OPERAND_DISTANCES
     ]

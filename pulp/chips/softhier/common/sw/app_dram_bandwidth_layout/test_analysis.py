@@ -47,6 +47,9 @@ class LayoutAnalysisTest(unittest.TestCase):
         # 1 MiB rows: the 48 MiB region has 48 of them, one copy per tile column.
         self.assertEqual(shape("row_length", 32, 1 << 20), (48, 8, 48))
         self.assertEqual(shape("row_length", 256, 16384), (256, 8, 3072))
+        # Packed rows (row length 0) are logged with stride = run: one long column.
+        self.assertEqual(points()[:2], [("row_length", 32, 32), ("row_length", 256, 256)])
+        self.assertEqual(shape("row_length", 256, 256), (256, 8, 196608))
         # Operands: 512 B of each array per copy, 32 KiB of each per sample.
         self.assertEqual(shape("operand_distance", 512, 65536), (2, 64, 2))
         # One array (distance 0) is logged with stride = run.

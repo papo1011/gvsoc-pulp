@@ -5,11 +5,12 @@
 // Data layout: layouts that the DRAM address mapping (am_hbm4_emu_16Gb_pc_brc.json)
 // sends to few banks, each read in a new row.
 //
-//   row_length        the tile loads of the matmul sweep at longer matrix rows,
-//                     16 KiB to 1 MiB. Power-of-two rows change only bank and
-//                     row bits, from 256 KiB only row bits. Controls: 256512 B,
-//                     the rows of Llama-3-8B's lm_head (128256 BF16 values), and
-//                     256 KiB + 64 B.
+//   row_length        the tile loads of the matmul sweep at longer matrix rows.
+//                     Power-of-two rows of 16 KiB to 1 MiB change only bank and
+//                     row bits, from 256 KiB only row bits. Around 256 KiB: the
+//                     row padded by 64 B and by 8 KiB + 64 B, and 256512 B, the
+//                     rows of Llama-3-8B's lm_head (128256 BF16 values). Row
+//                     length 0 reads the same bytes packed: the reference.
 //   operand_distance  two arrays read together, 512 B of each in turn, like the
 //                     two operands of a kernel; `stride` is the distance between
 //                     their starts. Some distances put both arrays in the same
@@ -36,7 +37,9 @@ enum Test : uint32_t
 
 static const char *const TEST_NAMES[] = {"row_length", "operand_distance"};
 static constexpr uint32_t TILE_RUNS[] = {32, 256};
-static constexpr uint32_t ROW_LENGTHS[] = {16384, 65536, 262144, 1048576, 256512, 262208};
+// Packed (0), the powers of two, then the 256 KiB row padded and the lm_head row.
+static constexpr uint32_t ROW_LENGTHS[] = {0,       16384,  65536,  262144,
+                                           1048576, 262208, 270400, 256512};
 static constexpr uint32_t TILE_ROWS = 256; // per copy, fewer if the region has fewer rows
 static constexpr uint32_t OPERAND_BLOCK = 512;
 static constexpr uint32_t OPERAND_DISTANCES[] = {0, 16384, 32768, 65536, 262144, 1048576, 1048640};
@@ -67,6 +70,8 @@ static Shape shape(Test test, uint32_t run, uint32_t stride)
 {
     if (test == ROW_LENGTH)
     {
+        // Row length 0: the same bytes packed, one line right after the other.
+        stride = stride ? stride : run;
         const uint32_t rows = REGION_BYTES / stride;
         const uint32_t lines = rows < TILE_ROWS ? rows : TILE_ROWS;
         return {run, stride, lines, REPEATS, rows / lines * lines, run};
