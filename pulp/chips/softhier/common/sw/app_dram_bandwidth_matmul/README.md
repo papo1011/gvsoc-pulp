@@ -4,7 +4,7 @@ How much does the layout of a matrix cost? A tiled matmul loads each tile of
 its operands with a 2D DMA: from every matrix row it reads `run` contiguous
 bytes (the tile width), then jumps to the next row, `stride` bytes further (the
 row length). The DM core of cluster 0 loads such tiles from HBM 0 into TCDM,
-for runs of 32 B to 2 KiB and the row lengths of Llama-3-8B. There is no
+for runs of 32 B to 8 KiB and the row lengths of Llama-3-8B. There is no
 compute: only the loads.
 
 > **Simulator setup.** As in the
@@ -42,7 +42,7 @@ the last copy against the pattern written at setup. Code: [main.cpp](main.cpp).
 ## Build and run
 
 From the SDK root, in a shell set up as in the [SoftHier guide](../../../README.md#setup)
-and after `make sh-hw`; the simulation takes about 15 minutes:
+and after `make sh-hw`; the simulation takes about 30 minutes:
 
 ```bash
 make sh-sw app=pulp/pulp/chips/softhier/common/sw/app_dram_bandwidth_matmul
@@ -66,28 +66,32 @@ the DRAM reads, row openings and banks in the channel 0 database.
 
 ## Results
 
-One run on 2026-11-27; all 280 samples passed the data check. The numbers are
+One run on 2026-12-04; all 330 samples passed the data check. The numbers are
 in [assets/data/hbm4/](assets/data/hbm4/), with the memspec of the run.
 
 ![Matmul tile loads](assets/figures/bandwidth.png)
 
 The grey dashed line reads the same bytes packed; the others are the
-row-major layout, one line per stride.
+row-major layout, one line per stride. Runs stop at the row length: a run as
+long as the row reads the whole row, so each line ends on the packed point
+(stride 6 KiB at 4 KiB, the last run that fits).
 
 | Run | Packed | Stride 2 KiB | Stride 8 KiB | 8 KiB + 64 B |
 | ---: | ---: | ---: | ---: | ---: |
 | 32 B | 31.6 GB/s | 13.0 GB/s | 5.7 GB/s | 17.0 GB/s |
 | 64 B | 62.5 GB/s | 19.8 GB/s | 11.3 GB/s | 33.8 GB/s |
 | 128 B | 59.7 GB/s | 40.0 GB/s | 22.6 GB/s | 33.8 GB/s |
-| 256 B | 62.0 GB/s | 58.2 GB/s | 33.5 GB/s | 33.3 GB/s |
+| 256 B | 62.0 GB/s | 58.2 GB/s | 33.5 GB/s | 33.7 GB/s |
 | 512 B | 62.6 GB/s | 60.7 GB/s | 33.6 GB/s | 33.6 GB/s |
-| 1 KiB | 62.6 GB/s | 62.6 GB/s | 61.2 GB/s | 60.4 GB/s |
-| 2 KiB | 62.6 GB/s | 62.6 GB/s | 60.7 GB/s | 60.9 GB/s |
+| 1 KiB | 62.6 GB/s | 62.6 GB/s | 61.2 GB/s | 60.0 GB/s |
+| 2 KiB | 62.6 GB/s | whole row | 60.7 GB/s | 60.9 GB/s |
+| 4 KiB | 62.6 GB/s | | 62.6 GB/s | 62.5 GB/s |
+| 8 KiB | 62.6 GB/s | | whole row | 62.6 GB/s |
 
 **Short runs at long strides lose most of the channel.** At stride 8 KiB, and
 the same at 28 KiB, runs up to 512 B get at most 34 GB/s, about half the
-channel, and 32 B runs 5.7 GB/s. From 1 KiB they are back within 3% of packed
-rows. Stride 2 KiB is gentler: from 256 B it is within about 6%. (Packed 32 B
+channel, and 32 B runs 5.7 GB/s. From 1 KiB to 8 KiB they stay within 4% of
+packed rows: longer runs gain nothing more. Stride 2 KiB is gentler: from 256 B it is within about 6%. (Packed 32 B
 runs stop at 32 GB/s for another reason: the iDMA sends one 32 B line per
 cycle. Packed 128 B rows are 5% low because three of their five samples
 started during a DRAM refresh; a few other points carry the same small error.)
@@ -119,13 +123,18 @@ of several rows. Three limits follow, and each matches the measurements.
 3. **Four row openings every 15 ns** (`tFAW`) per pseudo-channel. From 256 B
    the runs spread over enough banks, but each opening still gives only 64 B:
    2 × 4 × 64 B / 15 ns = **34.1 GB/s**. From 1 KiB an opening gives 128 B or
-   more, and the limit rises above the channel's 64 GB/s.
+   more, and the limit rises above the channel's 64 GB/s: from there the
+   channel, not the DRAM rows, sets the speed.
 
 ![32 B bursts per DRAM row opening](assets/figures/row_openings.png)
 
 Packed rows read all 32 bursts of every row they open. At stride 8 or 28 KiB a
-row opening gives 1 burst at 32 B and 2 up to 512 B; below about 4 bursts per
-opening, `tFAW` keeps the channel under 64 GB/s.
+row opening gives 1 burst at 32 B and 2 up to 512 B, then twice as many each
+time the run doubles. Below 4 bursts per opening `tFAW` keeps the channel under
+64 GB/s; from 4 (1 KiB runs) the channel is the limit. A run fills whole DRAM
+rows only if it covers whole aligned 8 KiB windows: 28 KiB rows start every
+4 KiB, so half of their 8 KiB runs split each row in two (21 bursts per
+opening), at the same bandwidth.
 
 ### Padding a row by 64 B
 
@@ -143,13 +152,14 @@ and 128 B runs to 33.8 GB/s. **It cannot remove limit 3**: 2 × 4 × 32 B / 15 n
 Stride 8 KiB with the old emulation timings (grey,
 [assets/data/ccds4/](assets/data/ccds4/)) and the HBM4 ones (orange). The old
 timings had `tRC` = 10 ns and `tFAW` = 2 ns, so only limit 1 showed: 64 B runs
-at 31.7 GB/s, half the channel, and from 128 B the full channel. Limits 2 and 3
-come with the real row timings.
+at 31.7 GB/s, half the channel, and from 128 B the full channel (that run
+stopped at 2 KiB). Limits 2 and 3 come with the real row timings.
 
 ### For the compiler
 
-- **Tiles at least 512–1024 values wide** (runs of 1–2 KiB) keep the row-major
-  layout near the peak at any stride.
+- **Tiles at least 512 values wide** (runs of 1 KiB) keep the row-major layout
+  near the peak at any stride; wider tiles, up to whole 8 KiB rows, gain
+  nothing more.
 - **Narrow tiles:** padding the rows by 64 B helps runs up to 128 B; beyond,
   `tFAW` still caps them at 34 GB/s.
 - **The weights are static:** stored in blocks offline, a tile is contiguous

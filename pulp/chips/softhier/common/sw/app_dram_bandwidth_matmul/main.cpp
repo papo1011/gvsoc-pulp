@@ -26,7 +26,9 @@ struct Point
     uint32_t stride;
 };
 
-static constexpr uint32_t RUNS[] = {32, 64, 128, 256, 512, 1024, 2048};
+// Up to 8 KiB, the run that fills the 1 KiB DRAM row of each of the 8 banks it
+// spans. A run as long as the row is the packed read, measured with stride 0.
+static constexpr uint32_t RUNS[] = {32, 64, 128, 256, 512, 1024, 2048, 4096, 8192};
 static constexpr uint32_t STRIDES[] = {0, 2048, 4096, 6144, 8192, 8256, 28672, 28736};
 // The FFN activations entering down_proj split over 16 clusters: 896 of the
 // 14336 values of each token.

@@ -22,7 +22,7 @@ plt = plot.plt
 HERE = Path(__file__).resolve().parent
 ROOT, FIGURES = HERE / "assets/data", HERE / "assets/figures"
 DATA = ROOT / "hbm4"
-RUNS = (32, 64, 128, 256, 512, 1024, 2048)
+RUNS = (32, 64, 128, 256, 512, 1024, 2048, 4096, 8192)
 XLIM = (RUNS[0] / 1.3, RUNS[-1] * 1.3)
 PACKED = "#6f6f6f"
 # Strides in fixed order with fixed colors, so a stride keeps its color in every figure.
@@ -56,11 +56,12 @@ def load(path):
 
 
 def series(rows, stride):
-    """(run, row) pairs of one stride; stride None selects the packed control."""
+    """(run, row) pairs of one stride; stride None selects the packed control.
+    A stride's line ends with a run as long as the row: the whole row, read packed."""
     if stride is None:
         chosen = [row for row in rows if row["packed"]]
     else:
-        chosen = [row for row in rows if row["stride"] == stride and not row["packed"]]
+        chosen = [row for row in rows if row["stride"] == stride]
     return sorted((row["run"], row) for row in chosen if row["run"] in RUNS)
 
 

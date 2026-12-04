@@ -14,7 +14,7 @@ from dram_common.analysis import require_success
 
 NAME = "SoftHier matmul DRAM bandwidth"
 PREFIX = "[dram-matmul]"
-RUNS = (32, 64, 128, 256, 512, 1024, 2048)
+RUNS = (32, 64, 128, 256, 512, 1024, 2048, 4096, 8192)
 STRIDES = (0, 2048, 4096, 6144, 8192, 8256, 28672, 28736)
 EXTRA = ((1792, 28672),)
 SAMPLES = 5

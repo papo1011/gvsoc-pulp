@@ -50,6 +50,11 @@ class MatmulAnalysisTest(unittest.TestCase):
         # Stride 0 in the firmware means stride = run: the same rows packed.
         self.assertEqual(points()[: len(RUNS)], [(run, run) for run in RUNS])
         self.assertEqual(points()[-1], (1792, 28672))
+        # Runs stop below the row length: 8 KiB runs only at the longer rows.
+        rows = points()[len(RUNS) :]
+        self.assertIn((8192, 8256), rows)
+        self.assertEqual([run for run, stride in rows if stride == 8192][-1], 4096)
+        self.assertEqual([run for run, stride in rows if stride == 6144][-1], 4096)
 
     def test_rejects_invalid_or_partial_sweeps(self):
         log = complete_log()
