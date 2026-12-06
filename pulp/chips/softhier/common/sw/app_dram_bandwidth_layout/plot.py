@@ -19,7 +19,7 @@ HERE = Path(__file__).resolve().parent
 DATA, FIGURES = HERE / "assets/data/hbm4", HERE / "assets/figures"
 # Tile width (bytes read from each matrix row): label and color, the same in both figures.
 RUNS = {32: ("32 B per row (one burst)", "#2a78d6"), 256: ("256 B per row", "#eb6834")}
-POWERS_OF_TWO = (16384, 65536, 262144, 1048576)
+POWERS_OF_TWO = (16384, 32768, 65536, 131072, 262144, 524288, 1048576)
 FIXES = {
     262144: "256 KiB",
     262208: "256 KiB\n+ 64 B",

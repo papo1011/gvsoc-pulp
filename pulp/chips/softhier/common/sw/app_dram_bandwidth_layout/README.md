@@ -43,7 +43,7 @@ written at setup. Code: [main.cpp](main.cpp).
 
 ## Results
 
-One run on 2026-12-03; all 115 samples passed the data check. The numbers are
+One run on 2026-12-06; all 145 samples passed the data check. The numbers are
 in [assets/data/hbm4/](assets/data/hbm4/), with the memspec of the run.
 
 ### Power-of-two rows
@@ -57,9 +57,13 @@ The mapping (see the [matmul sweep](../app_dram_bandwidth_matmul/README.md#why-w
 picks the pseudo-channel and the bank group with address bits 6–8 and 13, the
 bank with bits 16–17, and only the row with bits 14–15 and from 18 up. Rows
 2^p bytes apart differ only from bit p up: from 16 KiB the tile rows stay in
-one pseudo-channel and bank group, from 256 KiB in a single bank. Each tile row
-then opens a new DRAM row, and a bank opens one every 45 ns (`tRC`):
-32 B / 45 ns = **0.7 GB/s**, the 0.8 GB/s measured at 256 KiB.
+one pseudo-channel and bank group, at 128 KiB in two banks, from 256 KiB in a
+single bank. So the curve has three steps, and 32 KiB and 512 KiB sit on the
+step of their neighbours. Each tile row opens a new DRAM row, and a bank opens
+one every 45 ns (`tRC`): 32 B / 45 ns = **0.7 GB/s**, the 0.8 GB/s measured at
+256 KiB. From 512 KiB the region holds fewer matrix rows (96, then 48), so the
+eight copies of a sample come back to rows that are still open and the
+bandwidth rises a little.
 
 ### Fixes
 
@@ -73,7 +77,7 @@ power of two. Dashed: the same bytes packed.
 - **+8 KiB + 64 B** also moves bank-group bit 13 and, every eight rows, the
   bank: all 64 banks, 16.5 and 33.8 GB/s.
 - **The `lm_head` row** (256512 B) is a multiple of 512 B, so it leaves bits
-  6–8 unchanged: 33.5 GB/s with 256 B tiles, which span bits 6 and 7
+  6–8 unchanged: 33.4 GB/s with 256 B tiles, which span bits 6 and 7
   themselves, but 5.6 with 32 B tiles.
 
 Spread over the banks, every tile row still opens a DRAM row, and a
@@ -87,18 +91,21 @@ DRAM rows; wider tiles move the ceiling up (see the matmul sweep).
 | --- | ---: | ---: |
 | packed (reference) | 30.4 GB/s | 62.8 GB/s |
 | 16 KiB | 2.8 GB/s | 22.6 GB/s |
+| 32 KiB | 2.8 GB/s | 23.0 GB/s |
 | 64 KiB | 2.9 GB/s | 23.4 GB/s |
+| 128 KiB | 1.6 GB/s | 14.4 GB/s |
 | 256 KiB | 0.8 GB/s | 8.0 GB/s |
+| 512 KiB | 0.9 GB/s | 10.2 GB/s |
 | 1 MiB | 1.4 GB/s | 11.0 GB/s |
 | 256 KiB + 64 B | 8.5 GB/s | 17.6 GB/s |
 | 256 KiB + 8 KiB + 64 B | 16.5 GB/s | 33.8 GB/s |
-| 256512 B (`lm_head`) | 5.6 GB/s | 33.5 GB/s |
+| 256512 B (`lm_head`) | 5.6 GB/s | 33.4 GB/s |
 
 ### Two arrays read in turn
 
 | Distance between the arrays | DRAM row openings per 64 KiB | Bandwidth |
 | --- | ---: | ---: |
-| one array (reference) | 68 | 23.9 GB/s |
+| one array (reference) | 64 | 23.9 GB/s |
 | 64 KiB: differ in a bank bit | 72 | 23.9 GB/s |
 | 16 KiB to 1 MiB: differ only in row bits | 356–412 | 23.2–23.9 GB/s |
 
@@ -120,7 +127,7 @@ load it enough to tell.
 ## Build and run
 
 From the SDK root, in a shell set up as in the [SoftHier guide](../../../README.md#setup)
-and after `make sh-hw`; the simulation takes about 8 minutes:
+and after `make sh-hw`; the simulation takes about 12 minutes:
 
 ```bash
 make sh-sw app=pulp/pulp/chips/softhier/common/sw/app_dram_bandwidth_layout

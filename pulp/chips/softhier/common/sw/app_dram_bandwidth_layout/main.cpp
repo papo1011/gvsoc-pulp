@@ -38,8 +38,8 @@ enum Test : uint32_t
 static const char *const TEST_NAMES[] = {"row_length", "operand_distance"};
 static constexpr uint32_t TILE_RUNS[] = {32, 256};
 // Packed (0), the powers of two, then the 256 KiB row padded and the lm_head row.
-static constexpr uint32_t ROW_LENGTHS[] = {0,       16384,  65536,  262144,
-                                           1048576, 262208, 270400, 256512};
+static constexpr uint32_t ROW_LENGTHS[] = {0,      16384,   32768,  65536,  131072, 262144,
+                                           524288, 1048576, 262208, 270400, 256512};
 static constexpr uint32_t TILE_ROWS = 256; // per copy, fewer if the region has fewer rows
 static constexpr uint32_t OPERAND_BLOCK = 512;
 static constexpr uint32_t OPERAND_DISTANCES[] = {0, 16384, 32768, 65536, 262144, 1048576, 1048640};
