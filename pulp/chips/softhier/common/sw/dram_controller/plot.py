@@ -5,6 +5,7 @@ assets/figures/ (run model.py first for model.png).
   one_tile.png    tile loads from 8 KiB matrix rows, with each controller
   two_arrays.png  two arrays read in turn, FR-FCFS against FIFO
   clusters.png    clusters reading one channel together, per layout and queue
+  swizzle_256.png, swizzle_1k.png  tile layouts of a matrix with 256 KiB rows
   model.png       the model's bound against the measured bandwidth
 """
 
@@ -25,6 +26,16 @@ CONTROLLERS = {
     "shared64": ("FR-FCFS, 64 requests in total (production size)", "#1f9e89", "-"),
     "window16": ("FR-FCFS, only 16 requests in total", "#2a78d6", "-"),
     "inorder": ("strictly in order", "#a3a3a3", "-"),
+}
+# Swizzle test: layout label, in plotting order.
+TILE_LAYOUTS = {
+    "packed": "packed\n(reference)",
+    "row_major": "row-major\n256 KiB",
+    "pad_64": "+64 B",
+    "pad_8k_64": "+8 KiB\n+64 B",
+    "lm_head": "256512 B\n(lm_head)",
+    "spread": "spread\n(XOR)",
+    "group": "group\n(XOR)",
 }
 # Controller in the model check: legend label.
 MODEL_LABELS = {
@@ -168,7 +179,7 @@ def clusters_figure(path):
 
 
 def model_figure(path):
-    rows = [r for r in read("model.csv") if not r["test"].startswith("clusters")]
+    rows = [r for r in read("model.csv") if not r["test"].startswith(("clusters", "swizzle"))]
     figure, axis = plt.subplots(figsize=(6.4, 5.4))
     limits = (0.5, 90)
     ticks = (1, 2, 4, 8, 16, 32, 64)
@@ -204,11 +215,46 @@ def model_figure(path):
     save(figure, path)
 
 
+def swizzle_figure(run, path):
+    values = {
+        (r["controller"], r["layout"]): float(r["median_GB_per_s"])
+        for r in read("swizzle.csv")
+        if int(r["run"]) == run
+    }
+    figure, axis = plt.subplots(figsize=(8, 4.6))
+    xs = range(len(TILE_LAYOUTS))
+    width = 0.38
+    for offset, controller in ((-width / 2, "frfcfs"), (width / 2, "shared64")):
+        label, color, _ = CONTROLLERS[controller]
+        bars = axis.bar(
+            [x + offset for x in xs],
+            [values[controller, layout] for layout in TILE_LAYOUTS],
+            width,
+            color=color,
+            label=label,
+        )
+        axis.bar_label(bars, fmt="%.0f", fontsize=7.5, padding=2)
+    axis.axhline(plot.PEAK_GB_PER_S, color=plot.REFERENCE, linewidth=0.8, linestyle="--")
+    axis.set_xticks(list(xs), list(TILE_LAYOUTS.values()), fontsize=8.5)
+    axis.set_ylim(0, 75)
+    axis.set_ylabel("Bandwidth (GB/s)")
+    axis.set_title(
+        f"Tiles of 128 lines of {plot.size_label(run)} from a matrix with 256 KiB rows",
+        loc="left",
+    )
+    axis.set_axisbelow(True)
+    axis.grid(axis="x", visible=False)
+    axis.legend(loc="upper right", fontsize=8.5)
+    save(figure, path)
+
+
 def main():
     values = load()
     one_tile_figure(values, FIGURES / "one_tile.png")
     two_arrays_figure(values, FIGURES / "two_arrays.png")
     clusters_figure(FIGURES / "clusters.png")
+    swizzle_figure(256, FIGURES / "swizzle_256.png")
+    swizzle_figure(1024, FIGURES / "swizzle_1k.png")
     if (DATA / "model.csv").exists():
         model_figure(FIGURES / "model.png")
 

@@ -191,6 +191,42 @@ def cluster_lines(layout, count):
     ]
 
 
+# Swizzle test of main.cpp: row length of each tile layout (0: packed), and the address
+# bits the line-index bits 18, 19... are XORed into (spread) or swapped with (group).
+TILE_ROWS = {
+    "packed": 0,
+    "row_major": 262144,
+    "pad_64": 262208,
+    "pad_8k_64": 270400,
+    "lm_head": 256512,
+    "spread": 262144,
+    "group": 262144,
+}
+SWIZZLE = {
+    ("spread", 256): (16, 17, 13, 8),
+    ("spread", 1024): (16, 17, 13),
+    ("group", 256): (9, 10, 11, 12),
+    ("group", 1024): (10, 11, 12),
+}
+
+
+def tile_lines(layout, run):
+    """The 256 KiB sample of the swizzle test: tiles of 128 lines, side by side."""
+    lines = []
+    for tile, line in itertools.product(range(256 * 1024 // (128 * run)), range(128)):
+        if layout == "packed":
+            lines.append((REGION + (tile * 128 + line) * run, run))
+            continue
+        offset = line * TILE_ROWS[layout] + tile * run
+        for source, target in enumerate(SWIZZLE.get((layout, run), ()), 18):
+            if layout == "spread":
+                offset ^= (offset >> source & 1) << target
+            elif (offset >> source ^ offset >> target) & 1:
+                offset ^= 1 << source | 1 << target
+        lines.append((REGION + offset, run))
+    return lines
+
+
 def read(name):
     if not (DATA / name).exists():
         return []
@@ -230,6 +266,13 @@ def points():
             measured,
             opened,
         )
+    for r in read("swizzle.csv"):
+        if r["controller"] not in QUEUES:
+            continue
+        run, measured, opened = int(r["run"]), float(r["median_GB_per_s"]), float(r["activates"])
+        streams = [tile_lines(r["layout"], run)]
+        test = f"swizzle_{r['layout']}"
+        yield (r["controller"], test, run, r["row_length"], streams, measured, opened)
 
 
 def fit():
@@ -238,7 +281,7 @@ def fit():
     cases = [
         (analyze(streams, 16, spans=spans), measured)
         for controller, test, _, _, streams, measured, _ in points()
-        if controller == "window16" and not test.startswith("clusters")
+        if controller == "window16" and not test.startswith(("clusters", "swizzle"))
     ]
     grid = itertools.product(
         spans, [x / 2 for x in range(10, 25)], [x / 2 for x in range(40, 101, 2)]
@@ -272,16 +315,15 @@ def main():
             + ("predicted_GB_per_s", "bound", "measured_activates", "predicted_activates")
         )
         out.writerows(rows)
-    for controller, clusters in itertools.product(QUEUES, (False, True)):
-        ratios = [
-            r[4] / r[5]
-            for r in rows
-            if r[0] == controller and r[1].startswith("clusters") == clusters
-        ]
+
+    def group(test):
+        return test.split("_")[0] if test.startswith(("clusters", "swizzle")) else ""
+
+    for controller, kind in itertools.product(QUEUES, ("", "clusters", "swizzle")):
+        ratios = [r[4] / r[5] for r in rows if r[0] == controller and group(r[1]) == kind]
         if ratios:
             close = sum(abs(x - 1) <= 0.15 for x in ratios)
-            name = f"{controller}{' clusters' if clusters else ''}"
-            print(f"{name:18} {close:3} of {len(ratios):3} points within 15%")
+            print(f"{controller + ' ' + kind:18} {close:3} of {len(ratios):3} points within 15%")
 
 
 if __name__ == "__main__":

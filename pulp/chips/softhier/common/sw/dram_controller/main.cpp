@@ -30,6 +30,27 @@
 // DRAM refresh; every cluster prints its own start and end, and the sample spans
 // the first start to the last end. Clusters that wait poll their own TCDM, so they
 // send no traffic while the others measure.
+//
+// Swizzle test, cluster 0 alone: tiles of 128 lines of 256 B or 1 KiB from a matrix
+// with 256 KiB rows. Row-major, consecutive lines of a tile differ only in row bits:
+// they meet in the same banks, each in a new row. Seven layouts of the same tiles:
+//
+//   packed       each tile stored contiguously: the reference.
+//   row_major    the 256 KiB rows as they are.
+//   pad_64       the row stride padded to 256 KiB + 64 B, 256 KiB + 8 KiB + 64 B, and
+//   pad_8k_64    256512 B (Llama-3-8B's lm_head rows), as in the layout sweep.
+//   lm_head
+//   spread       a TileDRAM-style XOR swizzle of row_major: the low line-index bits
+//                (row bits 18 up) are XORed into the bank bits a line leaves free
+//                (16, 17, 13, and 8 for 256 B lines), so consecutive lines open rows
+//                in different banks.
+//   group        the low line-index bits swapped with the column bits a line leaves
+//                free (9 to 12 for 256 B lines, 10 to 12 for 1 KiB), so 16 or 8
+//                consecutive lines share one DRAM row in each bank.
+//
+// A sample moves 256 KiB (8 or 2 tiles, each one column block further right). Every
+// layout is read with the same commands, one 2D copy per 4 lines, whose addresses are
+// computed before the timer starts: the swizzle's address arithmetic is not timed.
 
 #include "../dram_common/dma.h"
 
@@ -254,6 +275,135 @@ static uint32_t measure(Layout layout, uint32_t count, uint32_t cluster, uint32_
     return errors;
 }
 
+// Swizzle test: tile layouts of a matrix with 256 KiB rows (see the top comment).
+enum TileLayout : uint32_t
+{
+    TILE_PACKED,
+    TILE_ROW_MAJOR,
+    TILE_PAD_64,
+    TILE_PAD_8K_64,
+    TILE_LM_HEAD,
+    TILE_SPREAD,
+    TILE_GROUP,
+    TILE_LAYOUTS
+};
+
+static const char *const TILE_LAYOUT_NAMES[] = {"packed",  "row_major", "pad_64", "pad_8k_64",
+                                                "lm_head", "spread",    "group"};
+static constexpr uint32_t TILE_RUNS[] = {256, 1024};
+static constexpr uint32_t ROW_LENGTHS[] = {0, 262144, 262208, 270400, 256512, 262144, 262144};
+static constexpr uint32_t LINE_BIT = 18; // the line index starts here in a 256 KiB row
+static constexpr uint32_t TILE_LINES = 128;
+static constexpr uint32_t COMMAND_LINES = 4;
+// Source address and stride of each command, in the staging area fill_hbm no longer uses.
+static constexpr uint32_t COMMANDS = SRC;
+// The bits a line leaves free, in the order the line-index bits go to them.
+static constexpr uint32_t SPREAD_BITS[2][4] = {{16, 17, 13, 8}, {16, 17, 13, 0}};
+static constexpr uint32_t GROUP_BITS[2][4] = {{9, 10, 11, 12}, {10, 11, 12, 0}};
+static constexpr uint32_t SWIZZLE_BITS[2] = {4, 3}; // for 256 B and 1 KiB lines
+
+static_assert(SAMPLE_BYTES / (TILE_LINES * 1024) * TILE_LINES / COMMAND_LINES * 8 <= MAX_BYTES,
+              "The commands must fit in the staging area");
+
+static constexpr uint32_t bit(uint32_t value, uint32_t index)
+{
+    return value >> index & 1;
+}
+
+static constexpr uint32_t tiles_per_sample(uint32_t run)
+{
+    return SAMPLE_BYTES / (TILE_LINES * run);
+}
+
+// Line `line` of tile `tile` (the tile-th column block of `run` bytes).
+static constexpr uint32_t tile_offset(TileLayout layout, uint32_t run, uint32_t tile, uint32_t line)
+{
+    if (layout == TILE_PACKED)
+        return REGION + (tile * TILE_LINES + line) * run;
+    uint32_t offset = line * ROW_LENGTHS[layout] + tile * run;
+    const uint32_t size = run == 256 ? 0 : 1;
+    for (uint32_t i = 0; i < SWIZZLE_BITS[size]; ++i)
+    {
+        const uint32_t source = LINE_BIT + i;
+        if (layout == TILE_SPREAD)
+            offset ^= bit(offset, source) << SPREAD_BITS[size][i];
+        else if (layout == TILE_GROUP && bit(offset, source) != bit(offset, GROUP_BITS[size][i]))
+            offset ^= 1u << source | 1u << GROUP_BITS[size][i];
+    }
+    return REGION + offset;
+}
+
+// Every command reads 4 lines at one stride, and every line stays in the region.
+static constexpr bool tiles_fit()
+{
+    for (uint32_t layout = 0; layout < TILE_LAYOUTS; ++layout)
+        for (uint32_t run : TILE_RUNS)
+            for (uint32_t tile = 0; tile < SAMPLES * tiles_per_sample(run); ++tile)
+                for (uint32_t line = 0; line < TILE_LINES; line += COMMAND_LINES)
+                {
+                    const uint32_t first = tile_offset((TileLayout)layout, run, tile, line);
+                    const uint32_t step =
+                        tile_offset((TileLayout)layout, run, tile, line + 1) - first;
+                    for (uint32_t i = 0; i < COMMAND_LINES; ++i)
+                    {
+                        const uint32_t offset =
+                            tile_offset((TileLayout)layout, run, tile, line + i);
+                        if (offset != first + i * step || (int32_t)step <= 0 ||
+                            offset + run > REGION + REGION_BYTES)
+                            return false;
+                    }
+                }
+    return true;
+}
+static_assert(tiles_fit(), "Every command must read 4 lines at one stride inside the region");
+
+static uint32_t measure_tiles(TileLayout layout, uint32_t run, uint32_t sample)
+{
+    const uint32_t tiles = tiles_per_sample(run);
+    const uint32_t first_tile = sample * tiles;
+    const uint32_t per_tile = TILE_LINES / COMMAND_LINES;
+    const uint32_t commands = tiles * per_tile;
+    volatile uint32_t *table = (volatile uint32_t *)COMMANDS;
+    for (uint32_t command = 0; command < commands; ++command)
+    {
+        const uint32_t tile = first_tile + command / per_tile;
+        const uint32_t line = command % per_tile * COMMAND_LINES;
+        const uint32_t source = tile_offset(layout, run, tile, line);
+        table[2 * command] = source;
+        table[2 * command + 1] = tile_offset(layout, run, tile, line + 1) - source;
+    }
+    const uint32_t tile_bytes = TILE_LINES * run;
+    const uint32_t words = run / sizeof(uint32_t);
+    volatile uint32_t *last = (volatile uint32_t *)(BUFFER + (tiles - 1) * tile_bytes);
+    for (uint32_t i = 0; i < tile_bytes / sizeof(uint32_t); ++i)
+        last[i] = ~pattern(i);
+    random_idle(layout << 24 | run << 8 | sample);
+    fence();
+    const uint64_t start = flex_time_ps();
+    for (uint32_t command = 0; command < commands; ++command)
+        flex_dma_async_2d((uint64_t)(BUFFER + command * COMMAND_LINES * run),
+                          (uint64_t)(ARCH_HBM_START_BASE + table[2 * command]), run, run,
+                          table[2 * command + 1], COMMAND_LINES);
+    flex_dma_async_wait_all();
+    const uint64_t end = flex_time_ps();
+    fence();
+    uint32_t errors = 0;
+    for (uint32_t line = 0; line < TILE_LINES; ++line)
+    {
+        const uint32_t source = tile_offset(layout, run, first_tile + tiles - 1, line);
+        for (uint32_t word = 0; word < words; ++word)
+            errors += last[line * words + word] !=
+                      pattern((source / sizeof(uint32_t) + word) & PATTERN_MASK);
+    }
+    printf("[dram-controller] cluster=0 channel=0 operation=dma_read_2d test=swizzle "
+           "layout=%s clusters=1 run=%u stride=%u lines=%u tiles=%u sample=%u "
+           "start_ps=0x%08x%08x end_ps=0x%08x%08x errors=%u\n",
+           TILE_LAYOUT_NAMES[layout], run, layout == TILE_PACKED ? run : ROW_LENGTHS[layout],
+           TILE_LINES, tiles, sample, (uint32_t)(start >> 32), (uint32_t)start,
+           (uint32_t)(end >> 32), (uint32_t)end, errors);
+    return errors;
+}
+
 int main()
 {
     // Returning parks the compute cores in WFI; the DM core of every cluster runs.
@@ -281,6 +431,12 @@ int main()
                 if (cluster < count)
                     errors += measure((Layout)layout, count, cluster, sample, start_at);
             }
+    // The other clusters wait in the final synchronization, polling their own TCDM.
+    if (cluster == 0)
+        for (uint32_t layout = 0; layout < TILE_LAYOUTS; ++layout)
+            for (uint32_t run : TILE_RUNS)
+                for (uint32_t sample = 0; sample < SAMPLES; ++sample)
+                    errors += measure_tiles((TileLayout)layout, run, sample);
 
     __atomic_fetch_add((uint32_t *)remote_cid(0, ERRORS), errors, __ATOMIC_RELAXED);
     sync(cluster, ++epoch, 0);

@@ -1,11 +1,12 @@
 #!/bin/bash
-# Run the controller benchmark: the layout and matmul sweeps and the clusters test of
-# main.cpp, each with every DRAMSys controller config in configs/. From the SDK root,
-# in a shell set up for SoftHier, after building the layout and matmul firmware into
-# build/sh_runs/layout and build/sh_runs/matmul (see their READMEs).
-#   RUNS="clusters.frfcfs layout.shared64"  runs only these (default: all)
-#   JOBS=8                                  simulations at a time
-#   OUT=build/sh_runs/controller            where the runs go
+# Run the controller benchmark: the layout and matmul sweeps and this folder's own
+# firmware (main.cpp: the clusters and swizzle tests), each with every DRAMSys
+# controller config in configs/. From the SDK root, in a shell set up for SoftHier,
+# after building the layout and matmul firmware into build/sh_runs/layout and
+# build/sh_runs/matmul (see their READMEs).
+#   RUNS="controller.frfcfs layout.shared64"  runs only these (default: all)
+#   JOBS=8                                    simulations at a time
+#   OUT=build/sh_runs/controller              where the runs go
 set -uo pipefail
 ROOT=$(pwd)
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -18,16 +19,16 @@ if [[ -z ${RUNS:-} ]]; then
     RUNS=""
     for json in "$HERE"/configs/*.json; do
         cfg=$(basename "$json" .json)
-        for app in layout matmul clusters; do
+        for app in layout matmul controller; do
             # Strictly in order is a lower bound for one stream only.
-            [[ $app == clusters && $cfg == inorder ]] || RUNS+=" $app.$cfg"
+            [[ $app == controller && $cfg == inorder ]] || RUNS+=" $app.$cfg"
         done
     done
 fi
 
 run() {
     app=${1%%.*}; cfg=${1#*.}; run=$OUT/$1
-    if [[ $app == clusters ]]; then
+    if [[ $app == controller ]]; then
         elf=$OUT/firmware/softhier.elf; scripts=$HERE
     else
         elf=$ROOT/build/sh_runs/$app/softhier.elf; scripts=$SW/app_dram_bandwidth_$app
@@ -45,9 +46,9 @@ run() {
     grep -aE "errors=|: OK|FAILED" "$run/simulation.log" | tail -2
 }
 
-# The clusters firmware, in its own build directory: make sh-sw would replace the
+# This folder's firmware, in its own build directory: make sh-sw would replace the
 # shared sw_build.
-if [[ " $RUNS " == *" clusters."* ]]; then
+if [[ " $RUNS " == *" controller."* ]]; then
     cmake -S "$SW" -B "$OUT/firmware" -DSRC_DIR="$HERE" -DRISCV_ARCH=rv32imafdv_zfh_zvfh \
         > /dev/null && make -C "$OUT/firmware" > /dev/null || exit 1
 fi
