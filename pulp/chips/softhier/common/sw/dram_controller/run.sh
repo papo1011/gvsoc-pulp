@@ -7,8 +7,9 @@
 #   RUNS="controller.frfcfs layout.shared64"  runs only these (default: all)
 #   JOBS=8                                    simulations at a time
 #   OUT=build/sh_runs/controller              where the runs go
-#   KEEP_TRACES=0                             delete the DRAMSys traces once read
-#                                             (kept by default: up to 14 GB per run)
+#   TRACES=shared64                           configs whose DRAMSys traces are kept,
+#                                             only the channels the samples read
+#                                             (up to 5 GB per run; empty keeps none)
 set -uo pipefail
 ROOT=$(pwd)
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -44,7 +45,13 @@ run() {
     echo "$1 exit $? $(date +%T)"
     python3 "$scripts/summarize.py" "$run/simulation.log" > "$run/bandwidth.csv"
     python3 "$scripts/query_dram.py" "$run/simulation.log" "$run" > "$run/dram.csv"
-    [[ ${KEEP_TRACES:-1} == 1 ]] || rm -f "$run"/*.tdb
+    # Keep the traces of the TRACES configs, and only of the channels the samples read.
+    used=" $(grep -aoE '\bchannel=[0-9]+' "$run/simulation.log" | cut -d= -f2 | sort -u | xargs) "
+    for tdb in "$run"/DRAMSysRecordable*.tdb; do
+        [[ -e $tdb ]] || continue
+        channel=${tdb##*/DRAMSysRecordable}; channel=${channel%%_*}
+        [[ " ${TRACES-shared64} " == *" $cfg "* && $used == *" $channel "* ]] || rm -f "$tdb"
+    done
     rm -f "$run/gvsoc_config.json"
     grep -aE "errors=|: OK|FAILED" "$run/simulation.log" | tail -2
 }

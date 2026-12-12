@@ -372,6 +372,6 @@ how many run at a time and `OUT` to change where the runs go
 constants) and `plot.py` draws `assets/figures/`. `swizzle.py` runs TileDRAM's
 selection and the padding search of the rows test; `swizzle.py --header` rewrites
 `tile_layouts.h` (about 8 minutes, needs numpy). The DRAMSys traces (`*.tdb`, the
-command timing of every request) stay in each run's folder: up to 14 GB per config for
-main.cpp, so put `OUT` on a disk with room for them, or set `KEEP_TRACES=0` to delete
-them once read.
+command timing of every request) of the 64-request runs stay in each run's folder,
+only for the channels the samples read (about 5 GB for main.cpp): `TRACES` lists the
+configs to keep them for, empty for none.
