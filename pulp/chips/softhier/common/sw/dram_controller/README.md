@@ -318,8 +318,8 @@ two sweeps with one cluster.
   of issuing DMA copies. It still ranks TileDRAM's tie the right way: its best is the
   fastest measured, its worst among the slowest.
 - On the rows test (spread aside, since it has no address arithmetic) it is within 15%
-  on 184 of 186 points with 16 requests, 160 to 161 with 512 per bank and FIFO, and 137
-  with 64 requests. With 64 requests and 1 or 2 KiB lines it is optimistic by up to 64%
+  on 185 of 186 points with 16 requests, 163 with 512 per bank and FIFO, and 141 with
+  64 requests. With 64 requests and 1 or 2 KiB lines it is optimistic by up to 64%
   (256 KiB rows padded by 2 KiB: 54 GB/s predicted, 33 measured), which is why its
   padding misses there.
 
