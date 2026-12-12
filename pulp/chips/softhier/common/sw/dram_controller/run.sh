@@ -1,12 +1,14 @@
 #!/bin/bash
 # Run the controller benchmark: the layout and matmul sweeps and this folder's own
-# firmware (main.cpp: the clusters and swizzle tests), each with every DRAMSys
+# firmware (main.cpp: the clusters, swizzle and rows tests), each with every DRAMSys
 # controller config in configs/. From the SDK root, in a shell set up for SoftHier,
 # after building the layout and matmul firmware into build/sh_runs/layout and
 # build/sh_runs/matmul (see their READMEs).
 #   RUNS="controller.frfcfs layout.shared64"  runs only these (default: all)
 #   JOBS=8                                    simulations at a time
 #   OUT=build/sh_runs/controller              where the runs go
+#   KEEP_TRACES=0                             delete the DRAMSys traces once read
+#                                             (kept by default: up to 14 GB per run)
 set -uo pipefail
 ROOT=$(pwd)
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -42,7 +44,8 @@ run() {
     echo "$1 exit $? $(date +%T)"
     python3 "$scripts/summarize.py" "$run/simulation.log" > "$run/bandwidth.csv"
     python3 "$scripts/query_dram.py" "$run/simulation.log" "$run" > "$run/dram.csv"
-    rm -f "$run"/*.tdb "$run/gvsoc_config.json"
+    [[ ${KEEP_TRACES:-1} == 1 ]] || rm -f "$run"/*.tdb
+    rm -f "$run/gvsoc_config.json"
     grep -aE "errors=|: OK|FAILED" "$run/simulation.log" | tail -2
 }
 

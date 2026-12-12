@@ -3,12 +3,13 @@
 The [matmul](../app_dram_bandwidth_matmul/README.md) and
 [layout](../app_dram_bandwidth_layout/README.md) sweeps, rerun with five DRAMSys
 controller configurations and nothing else changed (same firmware, HBM4 timings and
-address mapping), and two tests of [main.cpp](main.cpp): 1 to 16 clusters reading one
-HBM channel together, and tile layouts with the XOR swizzles of
-[TileDRAM](https://arxiv.org/abs/2610.23767). The questions are whether a compiler
-should also choose **the order** of a DMA's requests, how much **the controller's
-queue** changes the cost of a layout, which layout **clusters sharing a channel**
-should use, and whether **swizzling** beats padding the matrix rows.
+address mapping), and three tests of [main.cpp](main.cpp): 1 to 16 clusters reading
+one HBM channel together, tile layouts with the XOR swizzles of
+[TileDRAM](https://arxiv.org/abs/2610.23767), and the same tiles from matrices with
+other row lengths. The questions are whether a compiler should also choose **the
+order** of a DMA's requests, how much **the controller's queue** changes the cost of a
+layout, which layout **clusters sharing a channel** should use, whether **swizzling**
+beats padding the matrix rows, and which **padding** each row length needs.
 
 | Config | Scheduler | What it changes |
 | --- | --- | --- |
@@ -25,12 +26,13 @@ of 32 B (DRAMSys' limit), and one cluster keeps at most 64 DMA bursts in flight.
 
 ## Results
 
-The sweeps ran on 2026-12-10 (the 64-request config on 2026-12-11) and the two tests
-of main.cpp on 2026-12-11; all simulations passed the data check. Rerunning the
-clusters test with different firmware moved its medians by 0.2% (median) and 8%
+The sweeps ran on 2026-12-10 (the 64-request config on 2026-12-11) and the tests of
+main.cpp on 2026-12-12; all simulations passed the data check. Rerunning the
+clusters test with different firmware moved its medians by 0.2% (median) and 10%
 (most). The numbers are in [assets/data/](assets/data/): `bandwidth.csv` and
 `activations.csv` (sweeps: median GB/s and row openings per sample), `clusters.csv`
-(clusters test), `swizzle.csv` (tile layouts) and `model.csv` (model check).
+(clusters test), `swizzle.csv` (tile layouts), `rows.csv` (other row lengths) and
+`model.csv` (model check).
 
 ### One tile at a time: the order changes nothing, the queue does
 
@@ -101,91 +103,180 @@ four layouts of the same strips, with the 64-request queue:
   different rows.
 - **The clusters do not advance together**: channel 0 sits next to cluster 0 in the
   mesh, and the NoC serves near clusters first. With 16 clusters the first one
-  finishes at 19 to 43% of the sample and the far corner of the mesh last, with every
+  finishes at 20 to 37% of the sample and the far corner of the mesh last, with every
   controller. Staggered separates only strips at the same point of their copy, so at
-  8 clusters it opens 4.6x more rows than partitioned. Row-major saves row openings
+  8 clusters it opens 4.7x more rows than partitioned. Row-major saves row openings
   only if the clusters read a DRAM row together, so each cluster opens its own rows
-  (3167 per sample at 16 clusters, where reading together would need 256).
+  (3231 per sample at 16 clusters, where reading together would need 256).
 
 | GB/s at 8 / 16 clusters | row-major | blocked | staggered | partitioned |
 | --- | --- | --- | --- | --- |
-| 512 requests per bank | 57 / 58 | 57 / 56 | 61 / 61 | 62 / 56 |
-| FIFO per bank | 35 / 41 | 28 / 25 | 47 / 48 | 62 / 56 |
-| 64 requests in total | 34 / 39 | 33 / 34 | 51 / 51 | 62 / 56 |
+| 512 requests per bank | 57 / 58 | 56 / 54 | 61 / 61 | 62 / 61 |
+| FIFO per bank | 35 / 41 | 27 / 25 | 47 / 48 | 62 / 60 |
+| 64 requests in total | 34 / 40 | 33 / 34 | 51 / 51 | 62 / 61 |
 | 16 requests in total | 16 / 17 | 15 / 15 | 21 / 21 | 52 / 46 |
 
 Partitioned is the only layout that keeps its bandwidth with every controller. 52 GB/s
 is also what one cluster gets from the 16-request controller with any of these
 layouts except row-major.
 
-### Tile layouts: padding against XOR swizzles
+### Tile layouts: padding, XOR swizzles and TileDRAM
 
-![Tiles of 256 B lines](assets/figures/swizzle_256.png)
+![Tile layouts per line width](assets/figures/swizzle.png)
 
-![Tiles of 1 KiB lines](assets/figures/swizzle_1k.png)
-
-One cluster reads tiles of 128 lines of 256 B or 1 KiB from a matrix with 256 KiB rows.
+One cluster reads tiles of 128 lines of 64 B to 2 KiB from a matrix with 256 KiB rows.
 With a power-of-two row length every line of a tile falls in the same banks, on a
-different DRAM row. A sample is 256 KiB (8 tiles of 256 B lines, or 2 of 1 KiB). The
-bars are seven placements of the same tiles:
+different DRAM row. A sample is 256 KiB (32 tiles of 64 B lines down to one of 2 KiB).
+Ten placements of the same tiles:
 
-| Layout | Line l of a tile |
-| --- | --- |
-| packed | the tile stored contiguously: the reference |
-| row-major | at l x 256 KiB |
-| +64 B, +8 KiB +64 B | rows padded to 256 KiB + 64 B, or + 8 KiB + 64 B |
-| lm_head | rows of 256512 B (Llama 3 lm_head: 128256 BF16 values) |
-| spread | row-major, with the line bits 18, 19, ... XORed into the bank bits 16, 17, 13 (and 8 for 256 B lines) |
-| group | row-major, with the line bits 18, 19, ... swapped with the column bits 9 to 12 (10 to 12 for 1 KiB lines) |
+| Layout | Line l of a tile | DMA copies per sample |
+| --- | --- | --- |
+| packed | the tile stored contiguously: the reference | one per tile (32 to 1) |
+| row-major | at l x 256 KiB | one per tile |
+| +64 B, +8 KiB +64 B | rows padded to 256 KiB + 64 B, or + 8 KiB + 64 B | one per tile |
+| lm_head | rows of 256512 B (Llama 3 lm_head: 128256 BF16 values) | one per tile |
+| spread | row-major, the line bits 18, 19, ... XORed into the bank bits a line leaves free (16, 17, 13, 8, 7, 6) | one per 4 lines (1024 to 32) |
+| group | row-major, the line bits swapped with the column bits a line leaves free (9 to 12) | one per 4 lines |
+| TileDRAM's pick | the layout TileDRAM's selection returns | 1024 |
+| best, worst of the tie | of the layouts tied with it on all of TileDRAM's criteria, the fastest and slowest by model.py | 256; 1024 or 256 |
 
-Spread and group are the two kinds of swizzle TileDRAM builds: spread sends the lines
-to other banks, group puts consecutive lines in the same DRAM row. A swizzled tile is
-not one 2D DMA transfer, so every layout is read with the same 2D transfers of 4 lines
-(32 per tile), and their addresses are computed before the timer starts. **The cost of
-computing the swizzled addresses is not modeled.** Packed reaches 59 to 63 GB/s with
-these transfers, so they are not the limit.
+**TileDRAM's selection**, in [swizzle.py](swizzle.py), follows the paper (Sec. 4.3,
+App. A.4 to A.7) on one tile's 32 B requests in the order the DMA issues them. It
+tries every choice of 6 of the tile's coordinate bits as bank bits, and every such
+choice with one more bit XORed in (364 to 73788 candidates per line size). For each it
+builds the row-reuse kernel greedily, then ranks by fewest row conflicts, most banks
+and fewest nonzero terms. Every line size ends in a tie: all the bit-selection
+candidates (28 with 64 B lines, 1716 with 2 KiB) score the same, and TileDRAM keeps the
+first it enumerates. The model predicts 20 to 64 GB/s across the tie.
+[tile_layouts.h](tile_layouts.h) holds the three measured layouts per size.
 
-Reads (32 B) per sample and how DRAMSys served them, the same with every controller:
+**Address cost.** Each layout is read with the fewest 2D DMA copies its addresses
+allow, and the core computes the addresses while it issues them, with the constant
+shifts and masks a compiler would emit. The swizzled layouts run a second time with
+the addresses precomputed in a table; the gap is the cost of the arithmetic.
 
-| Layout | 256 B lines: hits / misses / conflicts | openings | reads per opening | 1 KiB lines: hits / misses / conflicts | openings | reads per opening |
+![Cost of computing the addresses](assets/figures/swizzle_cost.png)
+
+Median GB/s with the 64-request queue, addresses computed (precomputed in brackets):
+
+| Layout | 64 B lines | 256 B | 1 KiB | 2 KiB |
+| --- | --- | --- | --- | --- |
+| packed | 60 | 60 | 60 | 60 |
+| row-major | 2 | 6 | 20 | 29 |
+| +64 B | 13 | 12 | 21 | 31 |
+| +8 KiB +64 B | 34 | 33 | 40 | 50 |
+| lm_head | 12 | 20 | 33 | 45 |
+| spread | 5 (15) | 27 (34) | 54 (55) | 55 (55) |
+| group | 3 (10) | 13 (35) | 48 (49) | 49 (49) |
+| TileDRAM's pick | 8 (16) | 8 (16) | 8 (16) | 8 (16) |
+| best of the tie | 40 (59) | 40 (59) | 40 (59) | 40 (59) |
+| worst of the tie | 8 (16) | 8 (16) | 24 (24) | 15 (15) |
+
+Reads (32 B) per sample and how DRAMSys served them, with the 64-request queue and
+addresses computed. A hit finds its row open, a miss opens a closed bank, a conflict
+first closes another row:
+
+| Layout | 256 B lines: hits / misses / conflicts | openings | reads per opening | 2 KiB lines: hits / misses / conflicts | openings | reads per opening |
 | --- | --- | --- | --- | --- | --- | --- |
 | packed | 7936 / 64 / 192 | 256 | 32 | 7936 / 64 / 192 | 256 | 32 |
-| row-major | 4096 / 8 / 4088 | 4096 | 2 | 6144 / 8 / 2040 | 2048 | 4 |
-| +64 B | 4096 / 16 / 4080 | 4096 | 2 | 6016 / 16 / 2160 | 2176 | 3.8 |
-| +8 KiB +64 B | 4096 / 64 / 4032 | 4096 | 2 | 6016 / 64 / 2112 | 2176 | 3.8 |
-| lm_head | 4096 / 64 / 4032 | 4096 | 2 | 6016 / 64 / 2112 | 2176 | 3.8 |
-| spread | 4096 / 64 / 4032 | 4096 | 2 | 6144 / 64 / 1984 | 2048 | 4 |
-| group | 7936 / 8 / 248 | 256 | 32 | 7936 / 8 / 248 | 256 | 32 |
+| row-major | 4096 / 8 / 4088 | 4096 | 2 | 7168 / 8 / 1016 | 1024 | 8 |
+| +64 B | 4096 / 16 / 4080 | 4096 | 2 | 6976 / 16 / 1200 | 1216 | 6.7 |
+| +8 KiB +64 B | 4096 / 64 / 4032 | 4096 | 2 | 6976 / 64 / 1152 | 1216 | 6.7 |
+| lm_head | 4096 / 64 / 4032 | 4096 | 2 | 6976 / 64 / 1152 | 1216 | 6.7 |
+| spread | 4096 / 64 / 4032 | 4096 | 2 | 7168 / 64 / 960 | 1024 | 8 |
+| group | 7927 / 31 / 234 | 265 | 31 | 7936 / 8 / 248 | 256 | 32 |
+| TileDRAM's pick | 7546 / 454 / 192 | 646 | 13 | 7578 / 425 / 189 | 614 | 13 |
+| best of the tie | 7923 / 77 / 192 | 269 | 30 | 7910 / 90 / 192 | 282 | 29 |
+| worst of the tie | 7554 / 465 / 173 | 638 | 13 | 7936 / 64 / 192 | 256 | 32 |
 
-A hit finds its row open, a miss opens a closed bank, a conflict first closes another
-row. Median GB/s with 512 requests per bank / 64 in total / 16 in total:
+- **TileDRAM's criteria cannot tell its layouts apart.** With 2 KiB lines the worst of
+  the tie opens the fewest rows possible (256, 32 reads each, like packed) and reaches
+  15 GB/s: each bank gets 128 requests in a row, so the 64 in flight wait on one
+  bank. The best of the same tie reaches 59 GB/s with precomputed addresses.
+- **TileDRAM's pick is slow at every size**: it puts the lowest request bits on bank
+  bits, so consecutive 32 B requests are never contiguous and a sample takes 1024
+  copies of 8 x 32 B. That caps it at 16 GB/s with precomputed addresses and 8 GB/s
+  with computed ones. Its extra openings are misses: its slow samples span several
+  refreshes, which close every bank.
+- **Computing the addresses costs up to 70%** when the copies are short: spread and
+  group keep 30 to 37% of their bandwidth with 64 and 128 B lines, the best TileDRAM
+  layout 68% (256 copies of 1 KiB). From 512 B (spread) or 1 KiB (group) the copies
+  are long enough for the core to keep up.
+- **Padding or swizzle depends on the line width.** Up to 256 B the best padding
+  (+8 KiB +64 B: 33 to 34 GB/s, tFAW-bound) beats spread and group once their
+  addresses are computed; from 512 B spread is ahead (34 to 55 GB/s against 27 to 50).
+  The best TileDRAM layout gives 40 GB/s at every size, but it re-tiles the matrix
+  like packed, which reaches 60 with one copy per tile. With 16 requests group keeps
+  48 GB/s at 1 and 2 KiB, where padding and spread stay at 33 or less.
+- **Fewer conflicts is not more bandwidth**: group and the worst TileDRAM layout open
+  as few rows as packed and run at 15 to 49 GB/s, while spread opens 4 to 16 times
+  more and is faster from 1 KiB.
 
-| Layout | 256 B lines | 1 KiB lines |
-| --- | --- | --- |
-| packed | 59 / 59 / 52 | 63 / 61 / 52 |
-| row-major | 10 / 6 / 6 | 20 / 20 / 20 |
-| +64 B | 12 / 12 / 7 | 22 / 21 / 19 |
-| +8 KiB +64 B | 34 / 33 / 12 | 59 / 40 / 21 |
-| lm_head | 33 / 20 / 10 | 59 / 34 / 21 |
-| spread | 34 / 34 / 14 | 63 / 55 / 22 |
-| group | 45 / 35 / 35 | 49 / 49 / 49 |
+### Other row lengths: padding is usually enough
 
-- **Spread does not remove conflicts**: it opens as many rows as row-major, but over
-  all 64 banks instead of 4 or 8. With 256 B lines it stops at the tFAW limit (four
-  openings per 15 ns per pseudo-channel, 64 B each: 34 GB/s), exactly like the
-  +8 KiB +64 B padding. With 1 KiB lines it is the best layout after packed, and with
-  the 64-request queue it keeps 55 GB/s where the best padding drops to 40.
-- **Group removes them**, as TileDRAM intends: 248 conflicts instead of 4088, 16x fewer
-  openings, 32 reads per opening as in packed. But the tile stays in 4 banks (256 B
-  lines) or 8 (1 KiB), and they all finish their row and open the next at the same
-  time, so nothing hides the opening: 35 to 49 GB/s. With 1 KiB lines it is slower
-  than spread with 512 or 64 requests, although spread has 8x more conflicts.
-- **Group is the only layout that does not need a deep queue**: every read hits an
-  open row, so with 16 requests it keeps 35 and 49 GB/s, where every other layout
-  except packed falls to 22 or less.
-- **Fewer conflicts is not more bandwidth.** Ranked by conflicts, TileDRAM's metric,
-  group comes first at both sizes; ranked by bandwidth it wins only with 256 B lines
-  or a small queue.
+The same tiles (one cluster, 128 lines of 64 B to 2 KiB, 256 KiB per sample) from
+matrices with six row lengths: 8 KiB, 64 KiB and 256 KiB, and three that are not powers
+of two, Llama shapes in BF16: 22016 B (11008 values), 28 KiB (14336) and 256512 B
+(128256, the lm_head above). Each row length is read
+
+- as it is;
+- padded by 64 B, 512 B, 2 KiB + 64 B or 8 KiB + 64 B, when that is at most 1/8 of the
+  row;
+- padded by what model.py predicts fastest with 64 requests: multiples of 64 B up to
+  1/8 of the row and 16 KiB, chosen by `swizzle.py --header` into
+  [tile_layouts.h](tile_layouts.h);
+- with spread, where the row length leaves bank bits free above the line: every line
+  width for 64 and 256 KiB rows, up to 256 B for the others.
+
+![Rows as they are](assets/figures/rows_plain.png)
+
+Each line is one row length, stored as it is, with the 64-request queue. Dashed lines
+are the row lengths that are not powers of two.
+
+![Best layout per row length](assets/figures/rows_best.png)
+
+The same, with the fastest of the paddings and spread at each point.
+
+Median GB/s with the 64-request queue: as it is → best layout (model's padding):
+
+| Row length | 64 B lines | 256 B | 1 KiB | 2 KiB |
+| --- | --- | --- | --- | --- |
+| 8 KiB | 13 → 34 (34) | 25 → 33 (33) | 42 → 42 (41) | 55 → 55 (55) |
+| 22016 B | 13 → 34 (34) | 33 → 34 (33) | 42 → 44 (43) | 44 → 50 (44) |
+| 28 KiB | 13 → 32 (32) | 32 → 32 (32) | 45 → 45 (45) | 45 → 45 (45) |
+| 64 KiB | 7 → 33 (33) | 23 → 34 (34) | 54 → 54 (54) | 55 → 55 (55) |
+| 256512 B | 12 → 34 (31) | 20 → 30 (30) | 34 → 41 (41) | 45 → 45 (45) |
+| 256 KiB | 2 → 34 (30) | 6 → 33 (31) | 20 → 54 (41) | 29 → 55 (33) |
+
+- **Row lengths that are not powers of two skew themselves.** As they are, 22016 B and
+  28 KiB rows reach 32 to 34 GB/s from 256 B lines, as fast as any padding. The bad
+  case is a long power of two: 256 KiB rows run at 2 to 29 GB/s, 64 KiB rows at 7 with
+  64 B lines.
+- **Up to 512 B lines the ceiling is about 34 GB/s** (tFAW: each line opens its own
+  row), and padding only reaches it. 64 B is enough for 8 KiB, 22016 B, 28 KiB and
+  256512 B rows. 64 and 256 KiB rows need more (4416 B, 8 KiB + 64 B): 64 B moves their
+  lines across 8 banks only.
+- **Row openings do not explain it.** With 64 B lines every layout opens 4096 rows (2
+  reads each) and runs at 2 to 34 GB/s: what changes is how many banks share them.
+  With 2 KiB lines and 256 KiB rows, row-major, the model's padding and spread open
+  1024 rows each and run at 29, 33 and 55 GB/s.
+- **From 1 KiB lines padding matters little**, except for 256 KiB rows (20 to 29 GB/s
+  as they are, 40 to 50 padded) and lm_head (34 to 41). A wrong padding costs up to
+  10%: 2 KiB + 64 B on 28 KiB rows gives 41 GB/s with 2 KiB lines, 45 as they are.
+- **The model's padding** is within 5% of the best measured padding on 30 of 36
+  points, and beats every fixed padding by more than 5% on 6 (64 KiB rows with 64 and
+  128 B lines, lm_head with 256 B to 1 KiB, 256 KiB rows with 512 B). It misses by 8 to
+  12% on 256 KiB rows up to 256 B lines, lm_head with 64 B lines and 22016 B rows with
+  2 KiB lines, and by 34% on 256 KiB rows with 2 KiB lines: it picks 2 KiB of padding
+  (33 GB/s; it predicts 54) where 8 KiB + 64 B reaches 50.
+- **Spread wins only on 256 KiB rows from 1 KiB lines** (54 to 55 GB/s against 40 to
+  50 padded). Up to 256 B lines it gets 3 to 26 GB/s with every controller: the core
+  issuing its copies and computing their addresses is the limit, not the DRAM.
+- **The queue sets how much the layout matters.** With 512 requests per bank the best
+  layouts reach 34 GB/s up to 512 B and 59 to 62 from 1 KiB, and only the long powers
+  of two as they are fall behind. With 16 requests every layout stays at 12 to 14, 21
+  or 30 to 33 GB/s, and only 256 KiB rows as they are stand out (1.4 GB/s). The
+  64-request queue is where the choice matters.
 
 ### A model of the bandwidth from the addresses
 
@@ -219,10 +310,18 @@ two sweeps with one cluster.
   NoC sets. It holds where that order cannot matter, the partitioned layout up to 8
   clusters (row openings exact, bandwidth within 15% on 15 of 16 points). Where
   clusters share banks it assumes that they advance together, and it is wrong.
-- On the tile layouts it predicts every row opening exactly and the bandwidth within
-  15% on 42 of 56 points. It overestimates group by 7 to 47%: it does not see that
-  the few banks open their rows at the same time. So with 1 KiB lines and 64 requests
-  it ranks group above spread, the wrong way round.
+- On the tile layouts (compared with precomputed addresses, since it has no address
+  arithmetic) it predicts the row openings of the row and swizzle layouts exactly and
+  the bandwidth within 15% on 35 of 60 points with 64 requests. It overestimates group
+  (few banks that open their rows together) and the TileDRAM layouts with many short
+  copies (32 GB/s for TileDRAM's pick, which reaches 16): it does not count the cost
+  of issuing DMA copies. It still ranks TileDRAM's tie the right way: its best is the
+  fastest measured, its worst among the slowest.
+- On the rows test (spread aside, since it has no address arithmetic) it is within 15%
+  on 184 of 186 points with 16 requests, 160 to 161 with 512 per bank and FIFO, and 137
+  with 64 requests. With 64 requests and 1 or 2 KiB lines it is optimistic by up to 64%
+  (256 KiB rows padded by 2 KiB: 54 GB/s predicted, 33 measured), which is why its
+  padding misses there.
 
 ### Take-home
 
@@ -237,13 +336,20 @@ two sweeps with one cluster.
   17% of the bandwidth, row-major and blocked about 45%.
 - Evaluate layouts with a production-size queue: the DRAMSys default (512 requests
   per bank) hides most of these costs and makes every layout look alike.
-- Swizzles and padding are both candidates: spreading the lines over every bank
-  (spread, or the right padding) wins when the queue is deep, keeping each row's
-  reads together (group) when it is small. Choose by predicted bandwidth, not by row
-  conflicts, and count the cost of computing swizzled addresses, not modeled here.
+- Swizzles and padding are both candidates, but on a DMA machine count the copies and
+  the address arithmetic: a swizzle that splits a tile into many short copies loses up
+  to 70% to them, and up to 256 B the right padding beats spread and group.
+- Most row lengths need no swizzle: those that are not powers of two are fast as they
+  are from 256 B lines, and a padding of 64 B to 8 KiB + 64 B fixes the others up to
+  512 B lines. Spread pays only for long power-of-two rows read in lines of 1 KiB or
+  more. A model-chosen padding gets within 5% of the best on 30 of 36 points.
+- TileDRAM's criteria (row conflicts, banks, sparsity) leave hundreds of layouts tied,
+  from 16 to 59 GB/s here (precomputed addresses), and its own pick is among the
+  slowest. Rank the candidates
+  by predicted bandwidth instead, including the DMA copies.
 - The model predicts these costs from the addresses, so a compiler can rank layouts
   without simulating; it needs an exposed-latency term to be exact with a 64-request
-  queue and with layouts that use few banks.
+  queue and with layouts that use few banks, and a term for the cost of DMA copies.
 
 ## Run
 
@@ -258,9 +364,14 @@ python3 pulp/pulp/chips/softhier/common/sw/dram_controller/plot.py
 ```
 
 `run.sh` builds main.cpp, runs the two sweeps and main.cpp with every config (14
-simulations, 8 at a time: about an hour) and merges the results into `assets/data/`
+simulations, 8 at a time: about two hours) and merges the results into `assets/data/`
 with `collect.py`. Set `RUNS` to run only some of them (for example
 `RUNS="controller.shared64 layout.fifo"`; the merge needs all of them), `JOBS` to change
 how many run at a time and `OUT` to change where the runs go
 (`build/sh_runs/controller/`). `model.py` writes `model.csv` (`--fit` refits its three
-constants) and `plot.py` draws `assets/figures/`.
+constants) and `plot.py` draws `assets/figures/`. `swizzle.py` runs TileDRAM's
+selection and the padding search of the rows test; `swizzle.py --header` rewrites
+`tile_layouts.h` (about 8 minutes, needs numpy). The DRAMSys traces (`*.tdb`, the
+command timing of every request) stay in each run's folder: up to 14 GB per config for
+main.cpp, so put `OUT` on a disk with room for them, or set `KEEP_TRACES=0` to delete
+them once read.

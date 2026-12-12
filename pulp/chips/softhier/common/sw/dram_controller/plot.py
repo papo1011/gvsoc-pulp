@@ -5,7 +5,11 @@ assets/figures/ (run model.py first for model.png).
   one_tile.png    tile loads from 8 KiB matrix rows, with each controller
   two_arrays.png  two arrays read in turn, FR-FCFS against FIFO
   clusters.png    clusters reading one channel together, per layout and queue
-  swizzle_256.png, swizzle_1k.png  tile layouts of a matrix with 256 KiB rows
+  swizzle.png       tile layouts of a matrix with 256 KiB rows, per line width
+  swizzle_cost.png  the bandwidth the swizzled layouts keep when the core computes
+                    their addresses
+  rows_plain.png    the same tiles from matrices with other row lengths, unpadded
+  rows_best.png     the same, with the best measured layout per row length
   model.png       the model's bound against the measured bandwidth
 """
 
@@ -27,16 +31,27 @@ CONTROLLERS = {
     "window16": ("FR-FCFS, only 16 requests in total", "#2a78d6", "-"),
     "inorder": ("strictly in order", "#a3a3a3", "-"),
 }
-# Swizzle test: layout label, in plotting order.
-TILE_LAYOUTS = {
-    "packed": "packed\n(reference)",
-    "row_major": "row-major\n256 KiB",
-    "pad_64": "+64 B",
-    "pad_8k_64": "+8 KiB\n+64 B",
-    "lm_head": "256512 B\n(lm_head)",
-    "spread": "spread\n(XOR)",
-    "group": "group\n(XOR)",
+# Swizzle test: layout label, color, line style.
+SWIZZLE_LAYOUTS = {
+    "packed": ("packed tiles (reference)", "#8a8a8a", "--"),
+    "row_major": ("row-major, 256 KiB rows", "#3a3a3a", "-"),
+    "pad_8k_64": ("rows padded by 8 KiB + 64 B", "#eb6834", "-"),
+    "spread": ("spread: line bits XORed into the bank bits", "#2a78d6", "-"),
+    "group": ("group: line bits swapped with column bits", "#6250d6", "-"),
+    "tiledram": ("TileDRAM's pick", "#1f9e89", "-"),
+    "tiledram_best": ("best of TileDRAM's tie, by the model", "#1f9e89", ":"),
 }
+SWIZZLED = ("spread", "group", "tiledram", "tiledram_best")
+# Rows test: row length, legend label, color, line style (dashed: not a power of two).
+ROWS = {
+    8192: ("8 KiB", "#9ecae1", "-"),
+    22016: ("22016 B (11008 BF16)", "#eb6834", "--"),
+    28672: ("28 KiB (14336 BF16)", "#e6a100", "--"),
+    65536: ("64 KiB", "#4292c6", "-"),
+    256512: ("256512 B (128256 BF16)", "#c4314b", "--"),
+    262144: ("256 KiB", "#08306b", "-"),
+}
+TILE_RUNS = (64, 128, 256, 512, 1024, 2048)
 # Controller in the model check: legend label.
 MODEL_LABELS = {
     "window16": "16 requests in total (fitted)",
@@ -179,7 +194,9 @@ def clusters_figure(path):
 
 
 def model_figure(path):
-    rows = [r for r in read("model.csv") if not r["test"].startswith(("clusters", "swizzle"))]
+    rows = [
+        r for r in read("model.csv") if not r["test"].startswith(("clusters", "swizzle", "rows"))
+    ]
     figure, axis = plt.subplots(figsize=(6.4, 5.4))
     limits = (0.5, 90)
     ticks = (1, 2, 4, 8, 16, 32, 64)
@@ -215,36 +232,118 @@ def model_figure(path):
     save(figure, path)
 
 
-def swizzle_figure(run, path):
-    values = {
-        (r["controller"], r["layout"]): float(r["median_GB_per_s"])
+def swizzle_values(controller):
+    """{(layout, addresses, run): median GB/s}."""
+    return {
+        (r["layout"], r["addresses"], int(r["run"])): float(r["median_GB_per_s"])
         for r in read("swizzle.csv")
-        if int(r["run"]) == run
+        if r["controller"] == controller
     }
+
+
+def swizzle_axis(axis):
+    axis.set_xscale("log", base=2)
+    axis.set_xticks(TILE_RUNS, [plot.size_label(run) for run in TILE_RUNS])
+    axis.minorticks_off()
+    axis.set_xlabel("Line width (bytes of each of the tile's 128 lines)")
+    axis.set_axisbelow(True)
+
+
+def swizzle_figure(path):
+    values = swizzle_values("shared64")
     figure, axis = plt.subplots(figsize=(8, 4.6))
-    xs = range(len(TILE_LAYOUTS))
-    width = 0.38
-    for offset, controller in ((-width / 2, "frfcfs"), (width / 2, "shared64")):
-        label, color, _ = CONTROLLERS[controller]
-        bars = axis.bar(
-            [x + offset for x in xs],
-            [values[controller, layout] for layout in TILE_LAYOUTS],
-            width,
+    for layout, (label, color, style) in SWIZZLE_LAYOUTS.items():
+        axis.plot(
+            TILE_RUNS,
+            [values[layout, "computed", run] for run in TILE_RUNS],
             color=color,
+            linestyle=style,
+            marker="o",
+            markersize=4,
+            linewidth=2.2 if style == ":" else 1.8,
             label=label,
         )
-        axis.bar_label(bars, fmt="%.0f", fontsize=7.5, padding=2)
     axis.axhline(plot.PEAK_GB_PER_S, color=plot.REFERENCE, linewidth=0.8, linestyle="--")
-    axis.set_xticks(list(xs), list(TILE_LAYOUTS.values()), fontsize=8.5)
-    axis.set_ylim(0, 75)
+    axis.text(64, plot.PEAK_GB_PER_S + 1, "channel peak", fontsize=8, color=plot.REFERENCE)
+    swizzle_axis(axis)
+    axis.set_ylim(0, 100)  # room for the legend
+    axis.set_yticks(range(0, 70, 10))
     axis.set_ylabel("Bandwidth (GB/s)")
     axis.set_title(
-        f"Tiles of 128 lines of {plot.size_label(run)} from a matrix with 256 KiB rows",
+        "Tiles from a matrix with 256 KiB rows, 64-request queue, addresses computed",
         loc="left",
     )
-    axis.set_axisbelow(True)
-    axis.grid(axis="x", visible=False)
-    axis.legend(loc="upper right", fontsize=8.5)
+    axis.legend(loc="upper left", fontsize=8, ncol=2)
+    save(figure, path)
+
+
+def swizzle_cost_figure(path):
+    values = swizzle_values("shared64")
+    figure, axis = plt.subplots(figsize=(8, 4.6))
+    for layout in SWIZZLED:
+        label, color, style = SWIZZLE_LAYOUTS[layout]
+        axis.plot(
+            TILE_RUNS,
+            [
+                100 * values[layout, "computed", run] / values[layout, "table", run]
+                for run in TILE_RUNS
+            ],
+            color=color,
+            linestyle=style,
+            marker="o",
+            markersize=4,
+            linewidth=2.2 if style == ":" else 1.8,
+            label=label,
+        )
+    axis.axhline(100, color=plot.REFERENCE, linewidth=0.8, linestyle="--")
+    swizzle_axis(axis)
+    axis.set_ylim(0, 115)
+    axis.set_ylabel("Bandwidth kept (% of precomputed addresses)")
+    axis.set_title(
+        "Cost of computing swizzled addresses while copying, 64-request queue", loc="left"
+    )
+    axis.legend(loc="lower right", fontsize=8.5)
+    save(figure, path)
+
+
+def rows_values(controller):
+    """{(row, layout, run): median GB/s} of the rows test."""
+    return {
+        (int(r["row"]), r["layout"], int(r["run"])): float(r["median_GB_per_s"])
+        for r in read("rows.csv")
+        if r["controller"] == controller
+    }
+
+
+def rows_figure(path, best):
+    values = rows_values("shared64")
+    figure, axis = plt.subplots(figsize=(8, 4.6))
+    for row, (label, color, style) in ROWS.items():
+        points = [
+            max(v for (r, _, n), v in values.items() if (r, n) == (row, run))
+            if best
+            else values[row, "row_major", run]
+            for run in TILE_RUNS
+        ]
+        axis.plot(
+            TILE_RUNS,
+            points,
+            color=color,
+            linestyle=style,
+            marker="o",
+            markersize=4,
+            linewidth=1.8,
+            label=label,
+        )
+    axis.axhline(plot.PEAK_GB_PER_S, color=plot.REFERENCE, linewidth=0.8, linestyle="--")
+    axis.text(64, plot.PEAK_GB_PER_S + 1, "channel peak", fontsize=8, color=plot.REFERENCE)
+    swizzle_axis(axis)
+    axis.set_ylim(0, 100)  # room for the legend
+    axis.set_yticks(range(0, 70, 10))
+    axis.set_ylabel("Bandwidth (GB/s)")
+    what = "best measured padding or spread" if best else "rows as they are, no padding"
+    axis.set_title(f"Tiles from matrices with other row lengths: {what}", loc="left")
+    axis.legend(loc="upper left", fontsize=8, ncol=2, title="Row length", title_fontsize=8)
     save(figure, path)
 
 
@@ -253,8 +352,10 @@ def main():
     one_tile_figure(values, FIGURES / "one_tile.png")
     two_arrays_figure(values, FIGURES / "two_arrays.png")
     clusters_figure(FIGURES / "clusters.png")
-    swizzle_figure(256, FIGURES / "swizzle_256.png")
-    swizzle_figure(1024, FIGURES / "swizzle_1k.png")
+    swizzle_figure(FIGURES / "swizzle.png")
+    swizzle_cost_figure(FIGURES / "swizzle_cost.png")
+    rows_figure(FIGURES / "rows_plain.png", best=False)
+    rows_figure(FIGURES / "rows_best.png", best=True)
     if (DATA / "model.csv").exists():
         model_figure(FIGURES / "model.png")
 
