@@ -99,7 +99,7 @@ four layouts of the same strips, with the 64-request queue:
 - **With 64 requests the layout decides**: at 8 clusters partitioned reaches 56 to 62
   GB/s, staggered 51, row-major and blocked 33-34. Partitioned's samples settle at
   about 57 or 61 GB/s with the same row openings, depending on the order in which the
-  NoC delivers the clusters' requests: the median was 62 in the previous run, 56 in
+  NoC delivers the clusters' requests: the median was 56 in the previous run, 62 in
   this one. Partitioned keeps the minimum of one row
   opening per 1 KiB (256 per sample) up to 8 clusters with every controller; at 8
   clusters blocked opens 7.7x more rows, because the strips use the same banks on
@@ -114,10 +114,10 @@ four layouts of the same strips, with the 64-request queue:
 
 | GB/s at 8 / 16 clusters | row-major | blocked | staggered | partitioned |
 | --- | --- | --- | --- | --- |
-| 512 requests per bank | 57 / 58 | 57 / 56 | 61 / 61 | 60 / 62 |
-| FIFO per bank | 35 / 40 | 28 / 25 | 48 / 48 | 61 / 60 |
-| 64 requests in total | 34 / 40 | 33 / 35 | 51 / 52 | 56 / 61 |
-| 16 requests in total | 15 / 17 | 16 / 15 | 21 / 21 | 52 / 47 |
+| 512 requests per bank | 57 / 58 | 56 / 56 | 61 / 61 | 62 / 61 |
+| FIFO per bank | 35 / 41 | 28 / 25 | 47 / 48 | 62 / 59 |
+| 64 requests in total | 34 / 40 | 33 / 35 | 51 / 49 | 62 / 56 |
+| 16 requests in total | 15 / 17 | 15 / 15 | 21 / 21 | 52 / 46 |
 
 Partitioned is the only layout that keeps its bandwidth with every controller. 52 GB/s
 is also what one cluster gets from the 16-request controller with any of these
@@ -141,7 +141,7 @@ Ten placements of the same tiles:
 | spread | row-major, the line bits 18, 19, ... XORed into the bank bits a line leaves free (16, 17, 13, 8, 7, 6) | one per 4 lines (1024 to 32) |
 | group | row-major, the line bits swapped with the column bits a line leaves free (9 to 12) | one per 4 lines |
 | TileDRAM's pick | the layout TileDRAM's selection returns | 1024 |
-| best, worst of the tie | of the layouts tied with it on all of TileDRAM's criteria, the fastest and slowest by model.py | 256; 256 to 4096 |
+| best, worst of the tie | of the layouts tied with it on all of TileDRAM's criteria, the fastest and slowest by model.py, counting the copies | 128; 4096 |
 
 **TileDRAM's selection**, in [swizzle.py](swizzle.py), follows the paper (Sec. 4.3,
 App. A.4 to A.7) on one tile's 32 B requests in the order the DMA issues them. It
@@ -150,7 +150,8 @@ choice with one more bit XORed in (364 to 73788 candidates per line size). For e
 builds the row-reuse kernel greedily, then ranks by fewest row conflicts, most banks
 and fewest nonzero terms. Every line size ends in a tie: all the bit-selection
 candidates (28 with 64 B lines, 1716 with 2 KiB) score the same, and TileDRAM keeps the
-first it enumerates. The model predicts 10 to 64 GB/s across the tie.
+first it enumerates. Counting the copies each layout needs, the model predicts 1.2 to
+64 GB/s across the tie.
 [tile_layouts.h](tile_layouts.h) holds the three measured layouts per size.
 
 **Address cost.** Each layout is read with the fewest 2D DMA copies its addresses
@@ -164,16 +165,16 @@ Median GB/s with the 64-request queue, addresses computed (precomputed in bracke
 
 | Layout | 64 B lines | 256 B | 1 KiB | 2 KiB |
 | --- | --- | --- | --- | --- |
-| packed | 60 | 61 | 60 | 61 |
+| packed | 60 | 60 | 60 | 60 |
 | row-major | 2 | 6 | 20 | 29 |
-| +64 B | 13 | 12 | 21 | 30 |
+| +64 B | 12 | 12 | 21 | 31 |
 | +8 KiB +64 B | 34 | 33 | 40 | 50 |
 | lm_head | 12 | 20 | 34 | 45 |
-| spread | 5 (15) | 27 (34) | 54 (55) | 55 (55) |
-| group | 3 (10) | 13 (35) | 48 (49) | 48 (49) |
+| spread | 5 (15) | 27 (34) | 54 (54) | 55 (55) |
+| group | 3 (10) | 13 (35) | 48 (49) | 48 (47) |
 | TileDRAM's pick | 8 (16) | 8 (16) | 8 (16) | 8 (16) |
-| best of the tie | 40 (59) | 40 (59) | 40 (59) | 40 (59) |
-| worst of the tie | 8 (16) | 2 (4) | 24 (24) | 15 (15) |
+| best of the tie | 61 (61) | 61 (60) | 61 (60) | 61 (62) |
+| worst of the tie | 2 (4) | 1 (4) | 1 (4) | 1 (4) |
 
 Reads (32 B) per sample and how DRAMSys served them, with the 64-request queue and
 addresses computed. A hit finds its row open, a miss opens a closed bank, a conflict
@@ -187,34 +188,37 @@ first closes another row:
 | +8 KiB +64 B | 4096 / 64 / 4032 | 4096 | 2 | 6976 / 64 / 1152 | 1216 | 6.7 |
 | lm_head | 4096 / 64 / 4032 | 4096 | 2 | 6976 / 64 / 1152 | 1216 | 6.7 |
 | spread | 4096 / 64 / 4032 | 4096 | 2 | 7168 / 64 / 960 | 1024 | 8 |
-| group | 7926 / 30 / 235 | 266 | 31 | 7936 / 8 / 248 | 256 | 32 |
-| TileDRAM's pick | 7570 / 461 / 162 | 622 | 13 | 7494 / 506 / 192 | 698 | 12 |
-| best of the tie | 7901 / 102 / 189 | 291 | 28 | 7891 / 109 / 192 | 301 | 27 |
-| worst of the tie | 7608 / 584 / 0 | 584 | 14 | 7936 / 64 / 192 | 256 | 32 |
+| group | 7928 / 29 / 235 | 264 | 31 | 7936 / 8 / 248 | 256 | 32 |
+| TileDRAM's pick | 7526 / 477 / 189 | 666 | 12 | 7538 / 467 / 187 | 654 | 13 |
+| best of the tie | 7936 / 64 / 192 | 256 | 32 | 7936 / 64 / 192 | 256 | 32 |
+| worst of the tie | 6732 / 1460 / 0 | 1460 | 5.6 | 7113 / 1079 / 0 | 1079 | 7.6 |
 
-- **TileDRAM's criteria cannot tell its layouts apart.** With 2 KiB lines the worst of
-  the tie opens the fewest rows possible (256, 32 reads each, like packed) and reaches
-  15 GB/s: each bank gets 128 requests in a row, so the 64 in flight wait on one
-  bank. With 256 B lines it takes 4096 copies of 64 B and reaches 4 GB/s. The best of
-  the same tie reaches 59 GB/s with precomputed addresses.
+- **TileDRAM's criteria cannot tell its layouts apart.** Its tie runs from 1 to 61
+  GB/s. The best by the model reads a sample in 128 copies of 2 KiB and reaches 61
+  GB/s at every size, computed or precomputed, as fast as packed. The worst takes
+  4096 copies of 64 B and reaches 1.2 to 1.6 GB/s (4 with precomputed addresses).
+  Ranked without the copies, the model had picked as best a layout of 256 copies of 1
+  KiB (40 GB/s computed, 59 precomputed), and as worst at 2 KiB one that opens the
+  fewest rows possible and reaches 15 GB/s: each bank got 128 requests in a row, so
+  the 64 in flight waited on one bank.
 - **TileDRAM's pick is slow at every size**: it puts the lowest request bits on bank
   bits, so consecutive 32 B requests are never contiguous and a sample takes 1024
   copies of 8 x 32 B. That caps it at 16 GB/s with precomputed addresses and 8 GB/s
   with computed ones. Its extra openings are misses: its slow samples span several
   refreshes, which close every bank.
 - **Computing the addresses costs up to 70%** when the copies are short: spread and
-  group keep 30 to 37% of their bandwidth with 64 and 128 B lines, the best TileDRAM
-  layout 68% (256 copies of 1 KiB). From 512 B (spread) or 1 KiB (group) the copies
-  are long enough for the core to keep up.
+  group keep 31 to 38% of their bandwidth with 64 and 128 B lines. From 512 B
+  (spread) or 1 KiB (group) the copies are long enough for the core to keep up, and
+  the best TileDRAM layout (2 KiB copies) loses nothing.
 - **Padding or swizzle depends on the line width.** Up to 256 B the best padding
   (+8 KiB +64 B: 33 to 34 GB/s, tFAW-bound) beats spread and group once their
   addresses are computed; from 512 B spread is ahead (34 to 55 GB/s against 27 to 50).
-  The best TileDRAM layout gives 40 GB/s at every size, but it re-tiles the matrix
+  The best TileDRAM layout gives 61 GB/s at every size, but it re-tiles the matrix
   like packed, which reaches 60 with one copy per tile. With 16 requests group keeps
   48 GB/s at 1 and 2 KiB, where padding and spread stay at 33 or less.
-- **Fewer conflicts is not more bandwidth**: group and the worst TileDRAM layout open
-  as few rows as packed and run at 15 to 48 GB/s, while spread opens 4 to 16 times
-  more and is faster from 1 KiB.
+- **Fewer conflicts is not more bandwidth**: group opens as few rows as packed and
+  runs at 3 to 48 GB/s, while spread opens 4 to 16 times more and is faster from 1
+  KiB.
 
 ### Other row lengths: padding is usually enough
 
@@ -245,7 +249,7 @@ Median GB/s with the 64-request queue: as it is → best layout (model's padding
 
 | Row length | 64 B lines | 256 B | 1 KiB | 2 KiB |
 | --- | --- | --- | --- | --- |
-| 8 KiB | 12 → 34 (34) | 25 → 33 (33) | 42 → 42 (41) | 53 → 55 (55) |
+| 8 KiB | 13 → 34 (34) | 25 → 33 (33) | 42 → 42 (41) | 55 → 55 (55) |
 | 22016 B | 13 → 34 (34) | 33 → 34 (33) | 42 → 46 (46) | 44 → 55 (55) |
 | 28 KiB | 13 → 32 (32) | 32 → 32 (32) | 45 → 45 (45) | 45 → 45 (45) |
 | 64 KiB | 7 → 33 (33) | 23 → 34 (34) | 54 → 54 (54) | 55 → 55 (55) |
@@ -276,7 +280,7 @@ Median GB/s with the 64-request queue: as it is → best layout (model's padding
   only up to 256 B lines on 256 KiB and lm_head rows, where its padding reaches 29 to
   32 GB/s and the best 34.
 - **Spread wins only on 256 KiB rows with 1 KiB lines** (54 GB/s against 41 padded);
-  with 2 KiB lines the model's padding ties it (55). Up to 256 B lines it gets 3 to 26 GB/s with every controller: the core
+  with 2 KiB lines the model's padding beats it (55 against 52). Up to 256 B lines it gets 3 to 26 GB/s with every controller: the core
   issuing its copies and computing their addresses is the limit, not the DRAM.
 - **The queue sets how much the layout matters.** With 512 requests per bank the best
   layouts reach 34 GB/s up to 512 B and 61 to 62 from 1 KiB, and only the long powers
@@ -332,14 +336,13 @@ ns are 4 GB/s, and a copy needs 1 KiB to reach 64 GB/s.
   clusters (row openings exact, bandwidth within 15% on 16 of 16 points). Where
   clusters share banks it assumes that they advance together, and it is wrong.
 - On the tile layouts it predicts the row openings of the row and swizzle layouts
-  exactly and the bandwidth within 15% on 80 of 90 points with 64 requests (77 to 80
+  exactly and the bandwidth within 15% on 85 of 90 points with 64 requests (81 to 86
   with the other queues), addresses computed or from a table; without the issue limit
-  48. It underestimates group up to 256 B lines from a table (8 to 26 GB/s predicted,
-  10 to 35 measured). The best of TileDRAM's tie by the model is the fastest measured
-  at every size; its worst is not always the slowest (33 to 35 and 24 GB/s at 512 B
-  and 1 KiB, where it predicts 21 and 13).
-- On the rows test it is within 15% on 182 of 186 padded points with 16 requests, 171
-  with 512 per bank and FIFO, and 179 with 64 requests (141 with tRC), and on 24 of 24
+  53. It underestimates group up to 256 B lines from a table (8 to 26 GB/s predicted,
+  10 to 35 measured). On TileDRAM's tie it is within 5%: the best by the model is the
+  fastest measured (61 GB/s, 64 predicted) and the worst the slowest (1.2 to 1.6).
+- On the rows test it is within 15% on 182 of 186 padded points with 16 requests, 170
+  and 171 with 512 per bank and FIFO, and 178 with 64 requests (141 with tRC), and on 24 of 24
   spread points with every queue (6 to 12 without the issue limit). With 64 requests
   it errs by up to 23%; with tRC it was optimistic by up to 64% (256 KiB rows padded
   by 2 KiB: 54 GB/s predicted, 33 measured) and picked that padding.
@@ -363,15 +366,14 @@ ns are 4 GB/s, and a copy needs 1 KiB to reach 64 GB/s.
 - Most row lengths need no swizzle: those that are not powers of two are fast as they
   are from 256 B lines, and a padding of 64 B to 8 KiB + 64 B fixes the others up to
   512 B lines. Spread pays only for long power-of-two rows read in lines of 1 KiB or
-  more. A model-chosen padding gets within 5% of the best on 30 of 36 points.
+  more. A model-chosen padding gets within 5% of the best on 32 of 36 points.
 - TileDRAM's criteria (row conflicts, banks, sparsity) leave hundreds of layouts tied,
-  from 16 to 59 GB/s here (precomputed addresses), and its own pick is among the
-  slowest. Rank the candidates
-  by predicted bandwidth instead, including the DMA copies.
+  from 1 to 61 GB/s here, and its own pick reaches 8 (16 precomputed). Rank the
+  candidates by predicted bandwidth instead, including the DMA copies: the model's
+  best of the tie reaches 61 GB/s, as fast as packed.
 - The model predicts these costs from the addresses and the cycles of the loop that
   issues the copies, both of which a compiler knows, so it can rank layouts without
-  simulating. It is still pessimistic, by up to 43%, on layouts that use few banks
-  (group, the worst of TileDRAM's tie).
+  simulating. It is still pessimistic, by up to 26%, on group with short lines.
 
 ## Run
 

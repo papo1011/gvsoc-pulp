@@ -26,7 +26,8 @@ left over, lowest first: the tile index plays the role of TileDRAM's tile placem
 
 Many layouts tie on all three criteria, and TileDRAM keeps the first one it enumerates.
 --header ranks the tie with model.py and writes tile_layouts.h for main.cpp: per line
-size, TileDRAM's pick and the best and worst layouts of its tie by predicted bandwidth.
+size, TileDRAM's pick and the best and worst layouts of its tie by predicted bandwidth,
+counting the cost of issuing their DMA copies with the addresses computed.
 
 The rows test reads the same tiles from matrices with other row lengths. For each
 row length and line size, --header also picks the padding model.py predicts fastest
@@ -43,6 +44,7 @@ import sys
 HERE = Path(__file__).resolve().parent
 REGION = 4 << 20
 UNIT = 32
+UNIT_BIT = 5
 LINES = 128
 SAMPLE_BYTES = 256 * 1024
 SAMPLE_BITS = 13  # 32 B requests in a sample
@@ -353,6 +355,37 @@ def permutations():
     return read_header()[0]
 
 
+# Cycles main.cpp's issue_tiledram loop takes per copy with the addresses computed: one
+# shift, mask and OR per group of consecutive bits (issue_cycles.csv: 25 to 37).
+ISSUE_BASE, ISSUE_PER_GROUP = 16, 3
+MAX_CHUNK_BITS = 11  # main.cpp: contiguous parts of a copy up to 64 KiB
+
+
+def tiledram_copies(permutation):
+    """(copies per sample, groups of consecutive bits the address arithmetic moves) of
+    a TileDRAM layout, as main.cpp's copies() splits it: each copy reads a contiguous
+    chunk (the lowest request bits on address bits 5, 6, ...) repeated at one stride."""
+    chunk = 0
+    while chunk < MAX_CHUNK_BITS and permutation[chunk] == UNIT_BIT + chunk:
+        chunk += 1
+    stride, repeat = permutation[chunk], 1
+    while chunk + repeat < SAMPLE_BITS and permutation[chunk + repeat] == stride + repeat:
+        repeat += 1
+    low = chunk + repeat
+    groups = sum(
+        1 for j in range(low, SAMPLE_BITS) if j == low or permutation[j] != permutation[j - 1] + 1
+    )
+    return 1 << (SAMPLE_BITS - low), groups
+
+
+def tiledram_issue(permutation):
+    """GB/s the core can issue a TileDRAM layout's copies at, addresses computed."""
+    import model
+
+    copies, groups = tiledram_copies(permutation)
+    return model.issue(SAMPLE_BYTES / copies, ISSUE_BASE + ISSUE_PER_GROUP * groups)
+
+
 def header():
     sys.path.insert(0, str(HERE))
     import model
@@ -364,7 +397,9 @@ def header():
         predicted = []
         for layout in bit_selections:
             p = permutation(run, layout)
-            predicted.append((model.predict([lines("tiledram", run, 0, p)], 64, False)[0], p))
+            bound = tiledram_issue(p)
+            streams = [lines("tiledram", run, 0, p)]
+            predicted.append((model.predict(streams, 64, False, bound)[0], p))
         picks = (
             predicted[0],
             max(predicted, key=lambda x: x[0]),
@@ -389,7 +424,8 @@ def header():
         "#include <stdint.h>",
         "",
         "// TileDRAM layouts of the swizzle test, per line size: TileDRAM's pick (the first",
-        "// of its tied best), and the best and worst of the tie by model.py with 64 requests.",
+        "// of its tied best), and the best and worst of the tie by model.py with 64 requests",
+        "// and the cost of issuing the copies with the addresses computed.",
         "// Entry j is the address bit (5 to 17 of a 256 KiB block) of bit j of a sample's",
         "// request index r = (tile, line, unit), in the order the DMA issues the requests.",
         f"static constexpr uint32_t TILEDRAM_BITS = {SAMPLE_BITS};",
