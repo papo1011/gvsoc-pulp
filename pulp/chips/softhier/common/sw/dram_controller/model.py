@@ -10,7 +10,7 @@ W requests of 32 B in its queue, over the next requests of the stream:
             each bank in arrival order
   banks     distinct banks with requests (K), pseudo-channels with requests (P), and
             bank groups per pseudo-channel (G: one read per tCCD_L in each group)
-  bound     min(bus, K * per ACT / cycle, P * 4 * per ACT / tFAW, W * 32 B / t)
+  bound     min(bus, K * per ACT / cycle, P * 4 * per ACT / tFAW, W * 32 B / t, issue)
 
   bus       per pseudo-channel min(32 GB/s, G * 32 B / tCCD_L); 32 GB/s in total for
             lines under 64 B, which the iDMA issues one 32 B line per cycle
@@ -19,6 +19,9 @@ W requests of 32 B in its queue, over the next requests of the stream:
             share the data bus
   t         time a request holds its queue entry: T_HIT if its row is open when it
             arrives, T_MISS if the row must be opened (Little's law)
+  issue     bytes per copy / time the core takes to issue one copy: the cycles of the
+            firmware loop that issues the copies (issue_cycles.py), at F_CORE. The
+            core and the DMA overlap, so the slower of the two sets the bandwidth
 
 W is the smallest of the controller's queue, the 512 requests DRAMSys accepts and the
 64 lines each cluster's network interface keeps in flight. A queue smaller than that
@@ -28,7 +31,8 @@ time. SPAN, T_HIT and T_MISS are fitted on the layout and matmul sweeps with 16 
 requests (--fit); the other runs check the model. T_READ is measured in a DRAMSys trace of the 64-request runs: reads
 of one open row come 3.9 ns apart (median, 8 reads per opening).
 
-Without arguments it predicts every point of assets/data/ into assets/data/model.csv.
+Without arguments it predicts every point of assets/data/ into assets/data/model.csv,
+with the issue cycles of assets/data/issue_cycles.csv.
 """
 
 import argparse
@@ -54,6 +58,7 @@ BANK_BITS = (6, 7, 8, 13, 16, 17)  # pseudo-channel, bank group (3 bits), bank (
 # Fitted on the window16 and shared64 sweeps of one cluster.
 SPAN, T_HIT, T_MISS = 1.25, 8.0, 36.0
 QUEUES = {"frfcfs": None, "fifo": None, "window16": 16, "shared64": 64}
+F_CORE = 1.0  # GHz: the cluster core issues one instruction per ns
 
 MIB = 1 << 20
 REGION = 4 * MIB
@@ -147,10 +152,18 @@ def bounds(a, span=SPAN, t_hit=T_HIT, t_miss=T_MISS):
     }
 
 
-def predict(streams, queue=None, fifo=False):
-    """(GB/s, the bound that sets it, row openings) of reading `streams` once."""
+def issue(copy_bytes, cycles):
+    """GB/s the core can issue: copies of copy_bytes, one every `cycles` cycles."""
+    return copy_bytes * F_CORE / cycles
+
+
+def predict(streams, queue=None, fifo=False, issue_bound=None):
+    """(GB/s, the bound that sets it, row openings) of reading `streams` once; with
+    issue_bound, the GB/s the core can issue copies at."""
     a = analyze(streams, queue, fifo)
     b = bounds(a)
+    if issue_bound:
+        b["issue"] = issue_bound
     limit = min(b, key=b.get)
     return b[limit], limit, a["acts"]
 
@@ -212,9 +225,21 @@ def read(name):
 
 
 def points():
-    """(controller, test, size, stride, streams, measured GB/s, measured row openings).
-    The two-array test is left out: its 1 KiB copies cap one cluster's DMA at about
-    24 GB/s, a limit of the DMA rather than of the DRAM."""
+    """(controller, test, size, stride, streams, measured GB/s, measured row openings,
+    issue GB/s or None). The issue bound needs the firmware's loop, known for the
+    swizzle and rows tests; the sweeps issue few large copies. The two-array test is
+    left out: its issue loop (in the layout sweep's firmware) divides, whose latency
+    depends on the operands; it caps one cluster at about 24 GB/s."""
+    cycles = {
+        (r["test"], r["layout"], r["addresses"], int(r["row"]), int(r["run"])): int(r["cycles"])
+        for r in read("issue_cycles.csv")
+    }
+
+    def issued(test, r, row=0):
+        key = test, r["layout"], r["addresses"] if test == "swizzle" else "computed", row
+        c = cycles.get((*key, int(r["run"])))
+        return issue(swizzle.SAMPLE_BYTES / int(r["copies"]), c) if c else None
+
     acts = {
         (r["controller"], r["app"], r["run"], r["stride"]): float(r["activates_per_sample"])
         for r in read("activations.csv")
@@ -228,7 +253,7 @@ def points():
         streams = [lines(run, 0 if stride == run else stride)]
         measured = float(r["median_GB_per_s"])
         key = r["controller"], r["app"], r["run"], r["stride"]
-        yield (r["controller"], r["test"], run, stride, streams, measured, acts[key])
+        yield (r["controller"], r["test"], run, stride, streams, measured, acts[key], None)
     for r in read("clusters.csv"):
         if r["controller"] not in QUEUES:
             continue
@@ -242,27 +267,34 @@ def points():
             streams,
             measured,
             opened,
+            None,
         )
     layouts = swizzle.permutations()
     for r in read("swizzle.csv"):
-        # The model has no address arithmetic: compare with precomputed addresses.
-        if (
-            r["controller"] not in QUEUES
-            or r["addresses"] == "computed"
-            and (r["layout"] in ("spread", "group", *swizzle.TILEDRAM))
-        ):
+        if r["controller"] not in QUEUES:
             continue
         run, measured, opened = int(r["run"]), float(r["median_GB_per_s"]), float(r["activates"])
         streams = [swizzle.lines(r["layout"], run, 0, layouts.get((run, r["layout"])))]
-        test = f"swizzle_{r['layout']}"
-        yield (r["controller"], test, run, r["row_length"], streams, measured, opened)
+        test = f"swizzle_{r['layout']}_{r['addresses']}"
+        yield (
+            r["controller"],
+            test,
+            run,
+            r["row_length"],
+            streams,
+            measured,
+            opened,
+            issued("swizzle", r),
+        )
     for r in read("rows.csv"):
         if r["controller"] not in QUEUES:
             continue
         run, row, pad = int(r["run"]), int(r["row"]), int(r["pad"])
         streams = [swizzle.row_lines(r["layout"], row, pad, run)]
         measured, opened = float(r["median_GB_per_s"]), float(r["activates"])
-        yield (r["controller"], f"rows_{r['layout']}", run, row + pad, streams, measured, opened)
+        test = f"rows_{r['layout']}"
+        bound = issued("rows", r, row)
+        yield (r["controller"], test, run, row + pad, streams, measured, opened, bound)
 
 
 def fit():
@@ -270,7 +302,7 @@ def fit():
     spans = (1, 1.25, 1.5, 2, 3)
     cases = [
         (analyze(streams, QUEUES[controller], spans=spans), measured)
-        for controller, test, _, _, streams, measured, _ in points()
+        for controller, test, _, _, streams, measured, _, _ in points()
         if controller in ("window16", "shared64")
         and not test.startswith(("clusters", "swizzle", "rows"))
     ]
@@ -294,8 +326,10 @@ def main():
         fit()
         return
     rows = []
-    for controller, test, size, stride, streams, measured, opened in points():
-        bound, limit, acts = predict(streams, QUEUES[controller], fifo=controller == "fifo")
+    for controller, test, size, stride, streams, measured, opened, issued in points():
+        bound, limit, acts = predict(
+            streams, QUEUES[controller], fifo=controller == "fifo", issue_bound=issued
+        )
         rows.append(
             (controller, test, size, stride, measured, round(bound, 2), limit, opened, acts)
         )

@@ -292,7 +292,7 @@ Median GB/s with the 64-request queue: as it is → best layout (model's padding
 splits the read into 32 B requests, maps them with the address mapping, cuts them into
 the windows the controller can see (16, 64 or 512 requests) and counts in each window
 the row openings (FR-FCFS: one per row not already open; FIFO: one per row switch) and
-the banks with work. The bandwidth is the lowest of four limits:
+the banks with work. The bandwidth is the lowest of five limits:
 
 | Limit | Bandwidth |
 | --- | --- |
@@ -300,6 +300,7 @@ the banks with work. The bandwidth is the lowest of four limits:
 | bank cycle | banks with work x bytes per row opening / time a bank holds a row |
 | tFAW | pseudo-channels with work x 4 row openings x bytes per opening / 15 ns |
 | queue | requests in the queue x 32 B / time each holds its entry (8 ns if its row is open, 36 ns if not) |
+| issue | bytes per DMA copy / time the core takes to issue one copy |
 
 A bank holds a row for at least tRC (45 ns): it opens it (tRCD, 19.5 ns), reads it,
 then waits tRTP and closes it (6 + 16.5 ns). In a DRAMSys trace of the 64-request
@@ -309,6 +310,15 @@ requests in the queue want the same banks, that time is not hidden. The model us
 ns. Its three other constants (the two times, and that a small queue sees 1.25 times
 its size of the stream) are fitted on the 16- and 64-request runs of the two sweeps.
 Each dot is one point of the two sweeps with one cluster.
+
+The core issues each copy in a loop of the firmware: at 1 GHz and one instruction per
+cycle, a copy takes as many ns as the loop has instructions, plus 4 per multiplication
+(Snitch waits for its result). [issue_cycles.py](issue_cycles.py) counts them in the
+compiled firmware: 16 to 18 per copy from a table, 25 to 80 with the addresses
+computed. On the 58 points the core limits, the measured time per copy is within 3% of
+the count on 57 (9% on the last). A compiler knows the loop it emits, so it can count
+the same way. The issue limit is the lowest when copies are short: 64 B copies at 16
+ns are 4 GB/s, and a copy needs 1 KiB to reach 64 GB/s.
 
 - 82 to 86 of 88 points are within 15% with every controller, all of them within 25%
   with 64 requests, and the row openings are within 5% on 87 to 88 of 88.
@@ -321,20 +331,18 @@ Each dot is one point of the two sweeps with one cluster.
   NoC sets. It holds where that order cannot matter, the partitioned layout up to 8
   clusters (row openings exact, bandwidth within 15% on 16 of 16 points). Where
   clusters share banks it assumes that they advance together, and it is wrong.
-- On the tile layouts (compared with precomputed addresses, since it has no address
-  arithmetic) it predicts the row openings of the row and swizzle layouts exactly and
-  the bandwidth within 15% on 43 of 60 points with 64 requests. It underestimates group
-  up to 256 B lines (8 to 26 GB/s predicted, 10 to 35 measured) and overestimates the
-  TileDRAM layouts with many short copies (32 GB/s for TileDRAM's pick, which reaches
-  16; 31 for the worst of the tie with 256 B lines, which reaches 4): it does not count
-  the cost of issuing DMA copies. The best of TileDRAM's tie by the model is the
-  fastest measured at every size; its worst is not always the slowest (35 and 24 GB/s
-  at 512 B and 1 KiB, where it predicts 21 and 13).
-- On the rows test (spread aside, since it has no address arithmetic) it is within 15%
-  on 182 of 186 points with 16 requests, 171 with 512 per bank and FIFO, and 179 with
-  64 requests (141 with tRC). With 64 requests it errs by up to 23%; with tRC it was
-  optimistic by up to 64% (256 KiB rows padded by 2 KiB: 54 GB/s predicted, 33
-  measured) and picked that padding.
+- On the tile layouts it predicts the row openings of the row and swizzle layouts
+  exactly and the bandwidth within 15% on 80 of 90 points with 64 requests (77 to 80
+  with the other queues), addresses computed or from a table; without the issue limit
+  48. It underestimates group up to 256 B lines from a table (8 to 26 GB/s predicted,
+  10 to 35 measured). The best of TileDRAM's tie by the model is the fastest measured
+  at every size; its worst is not always the slowest (33 to 35 and 24 GB/s at 512 B
+  and 1 KiB, where it predicts 21 and 13).
+- On the rows test it is within 15% on 182 of 186 padded points with 16 requests, 171
+  with 512 per bank and FIFO, and 179 with 64 requests (141 with tRC), and on 24 of 24
+  spread points with every queue (6 to 12 without the issue limit). With 64 requests
+  it errs by up to 23%; with tRC it was optimistic by up to 64% (256 KiB rows padded
+  by 2 KiB: 54 GB/s predicted, 33 measured) and picked that padding.
 
 ### Take-home
 
@@ -360,9 +368,10 @@ Each dot is one point of the two sweeps with one cluster.
   from 16 to 59 GB/s here (precomputed addresses), and its own pick is among the
   slowest. Rank the candidates
   by predicted bandwidth instead, including the DMA copies.
-- The model predicts these costs from the addresses, so a compiler can rank layouts
-  without simulating; it needs an exposed-latency term to be exact with a 64-request
-  queue and with layouts that use few banks, and a term for the cost of DMA copies.
+- The model predicts these costs from the addresses and the cycles of the loop that
+  issues the copies, both of which a compiler knows, so it can rank layouts without
+  simulating. It is still pessimistic, by up to 43%, on layouts that use few banks
+  (group, the worst of TileDRAM's tie).
 
 ## Run
 
@@ -381,8 +390,10 @@ simulations, 8 at a time: about two hours) and merges the results into `assets/d
 with `collect.py`. Set `RUNS` to run only some of them (for example
 `RUNS="controller.shared64 layout.fifo"`; the merge needs all of them), `JOBS` to change
 how many run at a time and `OUT` to change where the runs go
-(`build/sh_runs/controller/`). `model.py` writes `model.csv` (`--fit` refits its three
-constants) and `plot.py` draws `assets/figures/`. `swizzle.py` runs TileDRAM's
+(`build/sh_runs/controller/`). `run.sh` also writes `issue_cycles.csv`, the cycles
+per copy of main.cpp's firmware (`issue_cycles.py`, needs the RISC-V `objdump` and `nm`
+on the path). `model.py` writes `model.csv` (`--fit` refits its three constants) and
+`plot.py` draws `assets/figures/`. `swizzle.py` runs TileDRAM's
 selection and the padding search of the rows test; `swizzle.py --header` rewrites
 `tile_layouts.h` (about 8 minutes, needs numpy). The DRAMSys traces (`*.tdb`, the
 command timing of every request) of the 64-request runs stay in each run's folder,

@@ -484,8 +484,10 @@ static constexpr uint64_t hbm(uint32_t offset)
 }
 
 // The timed part of a sample: compute the addresses (or read them from the table) and
-// issue the copies. Returns the number of copies.
-template <uint32_t SIZE> static uint32_t issue_rows(uint32_t layout, uint32_t sample)
+// issue the copies. Returns the number of copies. The issue functions stay out of line,
+// one symbol per instance, so that issue_cycles.py finds each loop in the firmware.
+template <uint32_t SIZE>
+__attribute__((noinline, no_icf)) static uint32_t issue_rows(uint32_t layout, uint32_t sample)
 {
     constexpr uint32_t run = TILE_RUNS[SIZE];
     constexpr uint32_t tiles = tiles_per_sample(run);
@@ -499,7 +501,8 @@ template <uint32_t SIZE> static uint32_t issue_rows(uint32_t layout, uint32_t sa
     return tiles;
 }
 
-template <uint32_t SIZE, uint32_t LAYOUT> static uint32_t issue_xor(uint32_t sample, bool table)
+template <uint32_t SIZE, uint32_t LAYOUT>
+__attribute__((noinline, no_icf)) static uint32_t issue_xor(uint32_t sample, bool table)
 {
     constexpr uint32_t run = TILE_RUNS[SIZE];
     constexpr uint32_t tiles = tiles_per_sample(run);
@@ -523,7 +526,7 @@ template <uint32_t SIZE, uint32_t LAYOUT> static uint32_t issue_xor(uint32_t sam
 }
 
 template <uint32_t SIZE, uint32_t VARIANT>
-static uint32_t issue_tiledram(uint32_t sample, bool table)
+__attribute__((noinline, no_icf)) static uint32_t issue_tiledram(uint32_t sample, bool table)
 {
     static constexpr Copies layout = copies(SIZE, VARIANT);
     constexpr uint32_t count = 1u << (TILEDRAM_BITS - layout.chunk_bits - layout.repeat_bits);
@@ -774,7 +777,7 @@ static uint32_t row_request_offset(uint32_t layout, uint32_t row, uint32_t size,
 // The issue loops fold the row length, line size and spread bits at compile time, like
 // the swizzle test's, and compute the sample's first line and column once.
 template <uint32_t SIZE, uint32_t ROW>
-static uint32_t issue_padded_row(uint32_t layout, uint32_t sample)
+__attribute__((noinline, no_icf)) static uint32_t issue_padded_row(uint32_t layout, uint32_t sample)
 {
     constexpr uint32_t run = TILE_RUNS[SIZE];
     constexpr uint32_t tiles = tiles_per_sample(run);
@@ -788,7 +791,8 @@ static uint32_t issue_padded_row(uint32_t layout, uint32_t sample)
     return tiles;
 }
 
-template <uint32_t SIZE, uint32_t ROW> static uint32_t issue_spread_row(uint32_t sample)
+template <uint32_t SIZE, uint32_t ROW>
+__attribute__((noinline, no_icf)) static uint32_t issue_spread_row(uint32_t sample)
 {
     constexpr uint32_t run = TILE_RUNS[SIZE];
     constexpr uint32_t length = SWEEP_ROWS[ROW];

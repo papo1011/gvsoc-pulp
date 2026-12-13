@@ -61,6 +61,8 @@ run() {
 if [[ " $RUNS " == *" controller."* ]]; then
     cmake -S "$SW" -B "$OUT/firmware" -DSRC_DIR="$HERE" -DRISCV_ARCH=rv32imafdv_zfh_zvfh \
         > /dev/null && make -C "$OUT/firmware" > /dev/null || exit 1
+    # The cycles the core spends issuing each copy, for model.py.
+    python3 "$HERE/issue_cycles.py" "$OUT/firmware/softhier.elf" || exit 1
 fi
 for cfg in $(for r in $RUNS; do echo "${r#*.}"; done | sort -u); do
     rm -rf -- "$OUT/configs/$cfg"; mkdir -p "$OUT/configs/$cfg"
