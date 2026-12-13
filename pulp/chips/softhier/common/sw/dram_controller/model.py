@@ -10,10 +10,13 @@ W requests of 32 B in its queue, over the next requests of the stream:
             each bank in arrival order
   banks     distinct banks with requests (K), pseudo-channels with requests (P), and
             bank groups per pseudo-channel (G: one read per tCCD_L in each group)
-  bound     min(bus, K * per ACT / tRC, P * 4 * per ACT / tFAW, W * 32 B / t)
+  bound     min(bus, K * per ACT / cycle, P * 4 * per ACT / tFAW, W * 32 B / t)
 
   bus       per pseudo-channel min(32 GB/s, G * 32 B / tCCD_L); 32 GB/s in total for
             lines under 64 B, which the iDMA issues one 32 B line per cycle
+  cycle     time a bank holds a row: open it (tRCD), read it, wait tRTP and close it
+            (tRP), at least tRC. Its reads come T_READ apart: the other banks' reads
+            share the data bus
   t         time a request holds its queue entry: T_HIT if its row is open when it
             arrives, T_MISS if the row must be opened (Little's law)
 
@@ -21,8 +24,9 @@ W is the smallest of the controller's queue, the 512 requests DRAMSys accepts an
 64 lines each cluster's network interface keeps in flight. A queue smaller than that
 sees about SPAN * W requests of the stream, because requests to idle banks leave it
 while others wait. Several clusters' requests are interleaved 64 B (one NoC flit) at a
-time. SPAN, T_HIT and T_MISS are fitted on the 16-request runs (--fit); the other runs
-check the model.
+time. SPAN, T_HIT and T_MISS are fitted on the layout and matmul sweeps with 16 and 64
+requests (--fit); the other runs check the model. T_READ is measured in a DRAMSys trace of the 64-request runs: reads
+of one open row come 3.9 ns apart (median, 8 reads per opening).
 
 Without arguments it predicts every point of assets/data/ into assets/data/model.csv.
 """
@@ -41,12 +45,14 @@ DATA = HERE / "assets/data"
 # HBM4-emulation-4000.json (tCK = 0.25 ns) and am_hbm4_emu_16Gb_pc_brc.json.
 PC_PEAK = 32.0  # GB/s per pseudo-channel: one 32 B burst per ns (tCCD_S)
 TRC, TFAW, TCCD_L = 45.0, 15.0, 2.5  # ns
+TRCD, TRTP, TRP = 19.5, 6.0, 16.5  # ns
+T_READ = 4.0  # ns between two reads of the same open row (measured)
 REQUEST = 32  # bytes per DRAMSys request
 ARBITER = 512  # requests DRAMSys accepts at a time (MaxActiveTransactions)
 NOC_LINES = 64  # lines (bursts) one cluster keeps in flight (noc_outstanding)
 BANK_BITS = (6, 7, 8, 13, 16, 17)  # pseudo-channel, bank group (3 bits), bank (2 bits)
-# Fitted on the window16 runs.
-SPAN, T_HIT, T_MISS = 1.25, 8.0, 38.0
+# Fitted on the window16 and shared64 sweeps of one cluster.
+SPAN, T_HIT, T_MISS = 1.25, 8.0, 36.0
 QUEUES = {"frfcfs": None, "fifo": None, "window16": 16, "shared64": 64}
 
 MIB = 1 << 20
@@ -126,11 +132,16 @@ def analyze(streams, queue=None, fifo=False, spans=(SPAN,)):
     }
 
 
+def bank_cycle(per_act):
+    """ns a bank spends on one row opening that serves per_act bytes."""
+    return max(TRC, TRCD + (per_act / REQUEST - 1) * T_READ + TRTP + TRP)
+
+
 def bounds(a, span=SPAN, t_hit=T_HIT, t_miss=T_MISS):
     banks, channels, column = a["seen"][span]
     return {
         "bus": min(a["bus"], column),
-        "tRC": banks * a["per_act"] / TRC,
+        "bank": banks * a["per_act"] / bank_cycle(a["per_act"]),
         "tFAW": channels * 4 * a["per_act"] / TFAW,
         "queue": a["window"] * REQUEST / (t_hit + a["miss_share"] * (t_miss - t_hit)),
     }
@@ -255,12 +266,13 @@ def points():
 
 
 def fit():
-    """Grid search of SPAN, T_HIT and T_MISS on the window16 runs of one cluster."""
+    """Grid search of SPAN, T_HIT and T_MISS on the sweeps with a small queue."""
     spans = (1, 1.25, 1.5, 2, 3)
     cases = [
-        (analyze(streams, 16, spans=spans), measured)
+        (analyze(streams, QUEUES[controller], spans=spans), measured)
         for controller, test, _, _, streams, measured, _ in points()
-        if controller == "window16" and not test.startswith(("clusters", "swizzle", "rows"))
+        if controller in ("window16", "shared64")
+        and not test.startswith(("clusters", "swizzle", "rows"))
     ]
     grid = itertools.product(
         spans, [x / 2 for x in range(10, 25)], [x / 2 for x in range(40, 101, 2)]

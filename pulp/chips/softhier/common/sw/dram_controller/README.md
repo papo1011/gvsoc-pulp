@@ -27,8 +27,8 @@ of 32 B (DRAMSys' limit), and one cluster keeps at most 64 DMA bursts in flight.
 ## Results
 
 The sweeps ran on 2026-12-10 (the 64-request config on 2026-12-11) and the tests of
-main.cpp on 2026-12-12; all simulations passed the data check. Rerunning the
-clusters test with different firmware moved its medians by 0.2% (median) and 10%
+main.cpp on 2026-12-13; all simulations passed the data check. Rerunning the
+clusters test with different firmware moved its medians by 0.6% (median) and 10%
 (most). The numbers are in [assets/data/](assets/data/): `bandwidth.csv` and
 `activations.csv` (sweeps: median GB/s and row openings per sample), `clusters.csv`
 (clusters test), `swizzle.csv` (tile layouts), `rows.csv` (other row lengths) and
@@ -96,25 +96,28 @@ four layouts of the same strips, with the 64-request queue:
 - **With the DRAMSys default (gray band) the layout hardly matters**: from 2 clusters
   up every layout reaches 51 to 62 GB/s, because 512 requests per bank let FR-FCFS
   regroup the requests of each row.
-- **With 64 requests the layout decides**: at 8 clusters partitioned reaches 62 GB/s,
-  staggered 51, row-major and blocked 33-34. Partitioned keeps the minimum of one row
+- **With 64 requests the layout decides**: at 8 clusters partitioned reaches 56 to 62
+  GB/s, staggered 51, row-major and blocked 33-34. Partitioned's samples settle at
+  about 57 or 61 GB/s with the same row openings, depending on the order in which the
+  NoC delivers the clusters' requests: the median was 62 in the previous run, 56 in
+  this one. Partitioned keeps the minimum of one row
   opening per 1 KiB (256 per sample) up to 8 clusters with every controller; at 8
   clusters blocked opens 7.7x more rows, because the strips use the same banks on
   different rows.
 - **The clusters do not advance together**: channel 0 sits next to cluster 0 in the
   mesh, and the NoC serves near clusters first. With 16 clusters the first one
-  finishes at 20 to 37% of the sample and the far corner of the mesh last, with every
+  finishes at 16 to 37% of the sample and the far corner of the mesh last, with every
   controller. Staggered separates only strips at the same point of their copy, so at
-  8 clusters it opens 4.7x more rows than partitioned. Row-major saves row openings
+  8 clusters it opens 4.8x more rows than partitioned. Row-major saves row openings
   only if the clusters read a DRAM row together, so each cluster opens its own rows
-  (3231 per sample at 16 clusters, where reading together would need 256).
+  (3154 per sample at 16 clusters, where reading together would need 256).
 
 | GB/s at 8 / 16 clusters | row-major | blocked | staggered | partitioned |
 | --- | --- | --- | --- | --- |
-| 512 requests per bank | 57 / 58 | 56 / 54 | 61 / 61 | 62 / 61 |
-| FIFO per bank | 35 / 41 | 27 / 25 | 47 / 48 | 62 / 60 |
-| 64 requests in total | 34 / 40 | 33 / 34 | 51 / 51 | 62 / 61 |
-| 16 requests in total | 16 / 17 | 15 / 15 | 21 / 21 | 52 / 46 |
+| 512 requests per bank | 57 / 58 | 57 / 56 | 61 / 61 | 60 / 62 |
+| FIFO per bank | 35 / 40 | 28 / 25 | 48 / 48 | 61 / 60 |
+| 64 requests in total | 34 / 40 | 33 / 35 | 51 / 52 | 56 / 61 |
+| 16 requests in total | 15 / 17 | 16 / 15 | 21 / 21 | 52 / 47 |
 
 Partitioned is the only layout that keeps its bandwidth with every controller. 52 GB/s
 is also what one cluster gets from the 16-request controller with any of these
@@ -138,7 +141,7 @@ Ten placements of the same tiles:
 | spread | row-major, the line bits 18, 19, ... XORed into the bank bits a line leaves free (16, 17, 13, 8, 7, 6) | one per 4 lines (1024 to 32) |
 | group | row-major, the line bits swapped with the column bits a line leaves free (9 to 12) | one per 4 lines |
 | TileDRAM's pick | the layout TileDRAM's selection returns | 1024 |
-| best, worst of the tie | of the layouts tied with it on all of TileDRAM's criteria, the fastest and slowest by model.py | 256; 1024 or 256 |
+| best, worst of the tie | of the layouts tied with it on all of TileDRAM's criteria, the fastest and slowest by model.py | 256; 256 to 4096 |
 
 **TileDRAM's selection**, in [swizzle.py](swizzle.py), follows the paper (Sec. 4.3,
 App. A.4 to A.7) on one tile's 32 B requests in the order the DMA issues them. It
@@ -147,7 +150,7 @@ choice with one more bit XORed in (364 to 73788 candidates per line size). For e
 builds the row-reuse kernel greedily, then ranks by fewest row conflicts, most banks
 and fewest nonzero terms. Every line size ends in a tie: all the bit-selection
 candidates (28 with 64 B lines, 1716 with 2 KiB) score the same, and TileDRAM keeps the
-first it enumerates. The model predicts 20 to 64 GB/s across the tie.
+first it enumerates. The model predicts 10 to 64 GB/s across the tie.
 [tile_layouts.h](tile_layouts.h) holds the three measured layouts per size.
 
 **Address cost.** Each layout is read with the fewest 2D DMA copies its addresses
@@ -161,16 +164,16 @@ Median GB/s with the 64-request queue, addresses computed (precomputed in bracke
 
 | Layout | 64 B lines | 256 B | 1 KiB | 2 KiB |
 | --- | --- | --- | --- | --- |
-| packed | 60 | 60 | 60 | 60 |
+| packed | 60 | 61 | 60 | 61 |
 | row-major | 2 | 6 | 20 | 29 |
-| +64 B | 13 | 12 | 21 | 31 |
+| +64 B | 13 | 12 | 21 | 30 |
 | +8 KiB +64 B | 34 | 33 | 40 | 50 |
-| lm_head | 12 | 20 | 33 | 45 |
+| lm_head | 12 | 20 | 34 | 45 |
 | spread | 5 (15) | 27 (34) | 54 (55) | 55 (55) |
-| group | 3 (10) | 13 (35) | 48 (49) | 49 (49) |
+| group | 3 (10) | 13 (35) | 48 (49) | 48 (49) |
 | TileDRAM's pick | 8 (16) | 8 (16) | 8 (16) | 8 (16) |
 | best of the tie | 40 (59) | 40 (59) | 40 (59) | 40 (59) |
-| worst of the tie | 8 (16) | 8 (16) | 24 (24) | 15 (15) |
+| worst of the tie | 8 (16) | 2 (4) | 24 (24) | 15 (15) |
 
 Reads (32 B) per sample and how DRAMSys served them, with the 64-request queue and
 addresses computed. A hit finds its row open, a miss opens a closed bank, a conflict
@@ -184,15 +187,16 @@ first closes another row:
 | +8 KiB +64 B | 4096 / 64 / 4032 | 4096 | 2 | 6976 / 64 / 1152 | 1216 | 6.7 |
 | lm_head | 4096 / 64 / 4032 | 4096 | 2 | 6976 / 64 / 1152 | 1216 | 6.7 |
 | spread | 4096 / 64 / 4032 | 4096 | 2 | 7168 / 64 / 960 | 1024 | 8 |
-| group | 7927 / 31 / 234 | 265 | 31 | 7936 / 8 / 248 | 256 | 32 |
-| TileDRAM's pick | 7546 / 454 / 192 | 646 | 13 | 7578 / 425 / 189 | 614 | 13 |
-| best of the tie | 7923 / 77 / 192 | 269 | 30 | 7910 / 90 / 192 | 282 | 29 |
-| worst of the tie | 7554 / 465 / 173 | 638 | 13 | 7936 / 64 / 192 | 256 | 32 |
+| group | 7926 / 30 / 235 | 266 | 31 | 7936 / 8 / 248 | 256 | 32 |
+| TileDRAM's pick | 7570 / 461 / 162 | 622 | 13 | 7494 / 506 / 192 | 698 | 12 |
+| best of the tie | 7901 / 102 / 189 | 291 | 28 | 7891 / 109 / 192 | 301 | 27 |
+| worst of the tie | 7608 / 584 / 0 | 584 | 14 | 7936 / 64 / 192 | 256 | 32 |
 
 - **TileDRAM's criteria cannot tell its layouts apart.** With 2 KiB lines the worst of
   the tie opens the fewest rows possible (256, 32 reads each, like packed) and reaches
   15 GB/s: each bank gets 128 requests in a row, so the 64 in flight wait on one
-  bank. The best of the same tie reaches 59 GB/s with precomputed addresses.
+  bank. With 256 B lines it takes 4096 copies of 64 B and reaches 4 GB/s. The best of
+  the same tie reaches 59 GB/s with precomputed addresses.
 - **TileDRAM's pick is slow at every size**: it puts the lowest request bits on bank
   bits, so consecutive 32 B requests are never contiguous and a sample takes 1024
   copies of 8 x 32 B. That caps it at 16 GB/s with precomputed addresses and 8 GB/s
@@ -209,7 +213,7 @@ first closes another row:
   like packed, which reaches 60 with one copy per tile. With 16 requests group keeps
   48 GB/s at 1 and 2 KiB, where padding and spread stay at 33 or less.
 - **Fewer conflicts is not more bandwidth**: group and the worst TileDRAM layout open
-  as few rows as packed and run at 15 to 49 GB/s, while spread opens 4 to 16 times
+  as few rows as packed and run at 15 to 48 GB/s, while spread opens 4 to 16 times
   more and is faster from 1 KiB.
 
 ### Other row lengths: padding is usually enough
@@ -241,12 +245,12 @@ Median GB/s with the 64-request queue: as it is → best layout (model's padding
 
 | Row length | 64 B lines | 256 B | 1 KiB | 2 KiB |
 | --- | --- | --- | --- | --- |
-| 8 KiB | 13 → 34 (34) | 25 → 33 (33) | 42 → 42 (41) | 55 → 55 (55) |
-| 22016 B | 13 → 34 (34) | 33 → 34 (33) | 42 → 44 (43) | 44 → 50 (44) |
+| 8 KiB | 12 → 34 (34) | 25 → 33 (33) | 42 → 42 (41) | 53 → 55 (55) |
+| 22016 B | 13 → 34 (34) | 33 → 34 (33) | 42 → 46 (46) | 44 → 55 (55) |
 | 28 KiB | 13 → 32 (32) | 32 → 32 (32) | 45 → 45 (45) | 45 → 45 (45) |
 | 64 KiB | 7 → 33 (33) | 23 → 34 (34) | 54 → 54 (54) | 55 → 55 (55) |
-| 256512 B | 12 → 34 (31) | 20 → 30 (30) | 34 → 41 (41) | 45 → 45 (45) |
-| 256 KiB | 2 → 34 (30) | 6 → 33 (31) | 20 → 54 (41) | 29 → 55 (33) |
+| 256512 B | 12 → 34 (29) | 20 → 31 (31) | 34 → 41 (41) | 45 → 55 (55) |
+| 256 KiB | 2 → 34 (31) | 6 → 33 (31) | 20 → 54 (41) | 29 → 55 (55) |
 
 - **Row lengths that are not powers of two skew themselves.** As they are, 22016 B and
   28 KiB rows reach 32 to 34 GB/s from 256 B lines, as fast as any padding. The bad
@@ -258,22 +262,24 @@ Median GB/s with the 64-request queue: as it is → best layout (model's padding
   lines across 8 banks only.
 - **Row openings do not explain it.** With 64 B lines every layout opens 4096 rows (2
   reads each) and runs at 2 to 34 GB/s: what changes is how many banks share them.
-  With 2 KiB lines and 256 KiB rows, row-major, the model's padding and spread open
-  1024 rows each and run at 29, 33 and 55 GB/s.
-- **From 1 KiB lines padding matters little**, except for 256 KiB rows (20 to 29 GB/s
-  as they are, 40 to 50 padded) and lm_head (34 to 41). A wrong padding costs up to
+  With 2 KiB lines and 256 KiB rows, row-major and spread open 1024 rows each and run
+  at 29 and 55 GB/s.
+- **From 1 KiB lines padding matters less**: 8, 28 and 64 KiB rows gain nothing,
+  22016 B and lm_head rows gain 11 to 25% (up to 55 GB/s with 2 KiB lines), and 256
+  KiB rows go from 20 to 29 GB/s as they are to 41 to 55. A wrong padding costs up to
   10%: 2 KiB + 64 B on 28 KiB rows gives 41 GB/s with 2 KiB lines, 45 as they are.
-- **The model's padding** is within 5% of the best measured padding on 30 of 36
-  points, and beats every fixed padding by more than 5% on 6 (64 KiB rows with 64 and
-  128 B lines, lm_head with 256 B to 1 KiB, 256 KiB rows with 512 B). It misses by 8 to
-  12% on 256 KiB rows up to 256 B lines, lm_head with 64 B lines and 22016 B rows with
-  2 KiB lines, and by 34% on 256 KiB rows with 2 KiB lines: it picks 2 KiB of padding
-  (33 GB/s; it predicts 54) where 8 KiB + 64 B reaches 50.
-- **Spread wins only on 256 KiB rows from 1 KiB lines** (54 to 55 GB/s against 40 to
-  50 padded). Up to 256 B lines it gets 3 to 26 GB/s with every controller: the core
+- **The model's padding** is within 5% of the best measured padding on 32 of 36
+  points, and beats every fixed padding by more than 5% on 10, by up to 26% (64 KiB
+  rows with 64 B lines: 33 GB/s against 26). With 2 KiB lines it reaches 55 GB/s on
+  lm_head and 256 KiB rows, where the best fixed padding gives 45 and 50. It misses by
+  6 to 15%
+  only up to 256 B lines on 256 KiB and lm_head rows, where its padding reaches 29 to
+  32 GB/s and the best 34.
+- **Spread wins only on 256 KiB rows with 1 KiB lines** (54 GB/s against 41 padded);
+  with 2 KiB lines the model's padding ties it (55). Up to 256 B lines it gets 3 to 26 GB/s with every controller: the core
   issuing its copies and computing their addresses is the limit, not the DRAM.
 - **The queue sets how much the layout matters.** With 512 requests per bank the best
-  layouts reach 34 GB/s up to 512 B and 59 to 62 from 1 KiB, and only the long powers
+  layouts reach 34 GB/s up to 512 B and 61 to 62 from 1 KiB, and only the long powers
   of two as they are fall behind. With 16 requests every layout stays at 12 to 14, 21
   or 30 to 33 GB/s, and only 256 KiB rows as they are stand out (1.4 GB/s). The
   64-request queue is where the choice matters.
@@ -291,37 +297,44 @@ the banks with work. The bandwidth is the lowest of four limits:
 | Limit | Bandwidth |
 | --- | --- |
 | data bus | 32 GB/s per pseudo-channel, less if few of its bank groups have work (tCCD_L) |
-| tRC | banks with work x bytes per row opening / 45 ns |
+| bank cycle | banks with work x bytes per row opening / time a bank holds a row |
 | tFAW | pseudo-channels with work x 4 row openings x bytes per opening / 15 ns |
-| queue | requests in the queue x 32 B / time each holds its entry (8 ns if its row is open, 38 ns if not) |
+| queue | requests in the queue x 32 B / time each holds its entry (8 ns if its row is open, 36 ns if not) |
 
-Its three constants (the two times, and that a small queue sees 1.25 times its size
-of the stream) are fitted on the 16-request runs only. Each dot is one point of the
-two sweeps with one cluster.
+A bank holds a row for at least tRC (45 ns): it opens it (tRCD, 19.5 ns), reads it,
+then waits tRTP and closes it (6 + 16.5 ns). In a DRAMSys trace of the 64-request
+runs, reads of one open row come 3.9 ns apart, since the other banks' reads share the
+data bus: with 8 reads per opening a bank reopens every 70 ns, and when the next
+requests in the queue want the same banks, that time is not hidden. The model uses 4
+ns. Its three other constants (the two times, and that a small queue sees 1.25 times
+its size of the stream) are fitted on the 16- and 64-request runs of the two sweeps.
+Each dot is one point of the two sweeps with one cluster.
 
-- 84 to 85 of 88 points are within 15% with the 16-request (fitted), 512-per-bank and
-  FIFO controllers, and the row openings are within 5% on 87 to 88 of 88.
-- With the 64-request controller, never used for fitting, 73 of 88 are within 15% and
-  86 within 25%. The misses are matmul loads, up to 29% optimistic: all the banks in
-  the queue open their next rows at the same time, and 64 requests cannot hide it.
-- It ranks the tile shapes well with every controller (rank correlation 0.92 to 0.99),
-  which is what choosing a layout needs.
+- 82 to 86 of 88 points are within 15% with every controller, all of them within 25%
+  with 64 requests, and the row openings are within 5% on 87 to 88 of 88.
+- The bank cycle matters with 64 requests: with tRC instead, 73 of 88 points were
+  within 15% and matmul loads up to 29% optimistic. The misses left are matmul loads
+  with 64 and 128 B runs, up to 18% pessimistic.
+- It ranks the tile shapes well with every controller (rank correlation 0.92 to
+  0.996), which is what choosing a layout needs.
 - For several clusters it needs the order in which their requests arrive, which the
   NoC sets. It holds where that order cannot matter, the partitioned layout up to 8
-  clusters (row openings exact, bandwidth within 15% on 15 of 16 points). Where
+  clusters (row openings exact, bandwidth within 15% on 16 of 16 points). Where
   clusters share banks it assumes that they advance together, and it is wrong.
 - On the tile layouts (compared with precomputed addresses, since it has no address
   arithmetic) it predicts the row openings of the row and swizzle layouts exactly and
-  the bandwidth within 15% on 35 of 60 points with 64 requests. It overestimates group
-  (few banks that open their rows together) and the TileDRAM layouts with many short
-  copies (32 GB/s for TileDRAM's pick, which reaches 16): it does not count the cost
-  of issuing DMA copies. It still ranks TileDRAM's tie the right way: its best is the
-  fastest measured, its worst among the slowest.
+  the bandwidth within 15% on 43 of 60 points with 64 requests. It underestimates group
+  up to 256 B lines (8 to 26 GB/s predicted, 10 to 35 measured) and overestimates the
+  TileDRAM layouts with many short copies (32 GB/s for TileDRAM's pick, which reaches
+  16; 31 for the worst of the tie with 256 B lines, which reaches 4): it does not count
+  the cost of issuing DMA copies. The best of TileDRAM's tie by the model is the
+  fastest measured at every size; its worst is not always the slowest (35 and 24 GB/s
+  at 512 B and 1 KiB, where it predicts 21 and 13).
 - On the rows test (spread aside, since it has no address arithmetic) it is within 15%
-  on 185 of 186 points with 16 requests, 163 with 512 per bank and FIFO, and 141 with
-  64 requests. With 64 requests and 1 or 2 KiB lines it is optimistic by up to 64%
-  (256 KiB rows padded by 2 KiB: 54 GB/s predicted, 33 measured), which is why its
-  padding misses there.
+  on 182 of 186 points with 16 requests, 171 with 512 per bank and FIFO, and 179 with
+  64 requests (141 with tRC). With 64 requests it errs by up to 23%; with tRC it was
+  optimistic by up to 64% (256 KiB rows padded by 2 KiB: 54 GB/s predicted, 33
+  measured) and picked that padding.
 
 ### Take-home
 
@@ -332,8 +345,8 @@ two sweeps with one cluster.
   differ in a bank bit (64 KiB here) avoid it.
 - When clusters share a channel, give each cluster its own banks: fix the bank bits
   above the DMA line per cluster (13, 16 and 17 here). Do not count on the clusters
-  advancing together: with a 64-request queue and 8 clusters, staggered starts lose
-  17% of the bandwidth, row-major and blocked about 45%.
+  advancing together: with a 64-request queue and 8 clusters, staggered starts reach
+  51 GB/s and row-major and blocked 33 to 34, against 56 to 62 for partitioned.
 - Evaluate layouts with a production-size queue: the DRAMSys default (512 requests
   per bank) hides most of these costs and makes every layout look alike.
 - Swizzles and padding are both candidates, but on a DMA machine count the copies and
